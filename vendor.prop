@@ -58,9 +58,6 @@ persist.vendor.hailo.enabled=0
 persist.vendor.hailo.config=/vendor/etc/hailo/hailo_service.conf
 persist.vendor.hailo.model_path=/vendor/etc/hailo/models/default.hef
 
-# Lockscreen
-ro.lockscreen.disable.default=true
-
 # Media
 debug.stagefright.c2inputsurface=-1
 media.c2.hal.selection=aidl
