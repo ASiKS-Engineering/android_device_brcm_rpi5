@@ -17,6 +17,11 @@ genfscon sysfs /class/backlight/rpi_backlight/max_brightness  u:object_r:sysfs_l
 # Serial number
 genfscon sysfs /firmware/devicetree/base/serial-number  u:object_r:sysfs_dt_firmware_android:s0
 
+# Raspberry Pi Developer options status
+genfscon sysfs /devices/virtual/thermal/thermal_zone0/type  u:object_r:sysfs_rpi_status:s0
+genfscon sysfs /devices/virtual/thermal/thermal_zone0/temp  u:object_r:sysfs_rpi_status:s0
+genfscon sysfs /devices/platform/cooling_fan/hwmon           u:object_r:sysfs_rpi_status:s0
+
 # Suspend
 genfscon sysfs /devices/platform/soc/soc:rpi_rtc/rtc/rtc0/alarmtimer.0.auto/wakeup/wakeup1  u:object_r:sysfs_wakeup:s0
 genfscon sysfs /devices/platform/soc/soc:rpi_rtc/wakeup/wakeup0                             u:object_r:sysfs_wakeup:s0

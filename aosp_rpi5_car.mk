@@ -105,6 +105,10 @@ PRODUCT_PACKAGES += \
 include packages/services/Car/car_product/occupant_awareness/OccupantAwareness.mk
 
 # Overlays
+# Manifest component availability must be resolved at build time, not by an RRO.
+PRODUCT_PACKAGE_OVERLAYS += $(DEVICE_PATH)/car/overlay
+PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(DEVICE_PATH)/car/overlay
+
 PRODUCT_PACKAGES += \
     AndroidCarRpiOverlay \
     BluetoothRpiOverlay \
