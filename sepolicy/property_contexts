@@ -1,7 +1,9 @@
 # Audio
-persist.vendor.audio.device           u:object_r:vendor_audio_config_prop:s0
-persist.vendor.audio.pcm.card         u:object_r:vendor_audio_config_prop:s0
-persist.vendor.audio.refine_position  u:object_r:vendor_audio_config_prop:s0
+persist.vendor.audio.device                   u:object_r:vendor_audio_config_prop:s0
+persist.vendor.audio.pcm.card                 u:object_r:vendor_audio_config_prop:s0
+persist.vendor.audio.refine_position          u:object_r:vendor_audio_config_prop:s0
+persist.vendor.audio.tinyalsa.ignore_output   u:object_r:vendor_audio_config_prop:s0
+persist.vendor.audio.tinyalsa.simulate_input  u:object_r:vendor_audio_config_prop:s0
 persist.vendor.audio.asiks.channels    u:object_r:vendor_audio_zone_prop:s0 exact int
 vendor.audio.asiks.fader               u:object_r:vendor_audio_zone_prop:s0 exact string
 vendor.audio.asiks.living              u:object_r:vendor_audio_zone_prop:s0 exact string
