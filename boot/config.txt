@@ -4,8 +4,9 @@ kernel=Image
 # Ramdisk
 initramfs ramdisk.img followkernel
 
-# Camera
-camera_auto_detect=1
+# Camera (Arducam IMX477 on CAM/DISP 1; auto-detect finds nothing, so the overlay is set explicitly)
+camera_auto_detect=0
+dtoverlay=imx477,cam1
 
 # Display
 disable_overscan=1
