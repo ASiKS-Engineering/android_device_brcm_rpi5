@@ -16,6 +16,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -26,9 +27,13 @@ import android.os.SharedMemory;
 import android.system.ErrnoException;
 import android.util.Log;
 import android.util.Size;
+import android.view.Surface;
 
 import java.nio.ByteBuffer;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import vendor.asiks.hailo.Detection;
 import vendor.asiks.hailo.IHailoDetector;
@@ -44,6 +49,22 @@ import vendor.asiks.hailo.IHailoDetector;
 public class HailoVisionService extends Service {
     static final String TAG = "HailoVision";
     public static final String ACTION_DETECTIONS = "com.asiks.hailovision.action.DETECTIONS";
+
+    /** Receives every result on the pipeline thread (not the main thread). */
+    public interface Listener {
+        /** The camera is streaming; frames are analysed at this size. */
+        void onStreaming(int width, int height);
+
+        void onResult(Detection[] detections, int frameWidth, int frameHeight, float fps, double detectMs);
+    }
+
+    public class LocalBinder extends Binder {
+        public HailoVisionService getService() {
+            return HailoVisionService.this;
+        }
+    }
+
+    private final IBinder mBinder = new LocalBinder();
 
     private static final String DETECTOR_NAME = IHailoDetector.DESCRIPTOR + "/default";
     private static final String CHANNEL_ID = "hailovision";
@@ -73,6 +94,50 @@ public class HailoVisionService extends Service {
     private int mStatsErrors;
     private String mLastSummary = "";
 
+    private volatile Listener mListener;
+    private Surface mPreview;
+    private Size mAnalysisSize;
+    private float mFps;
+
+    /** Registers the viewer. Replays the stream size if the camera is already running. */
+    public void setListener(Listener listener) {
+        mListener = listener;
+        if (listener != null && mHandler != null) {
+            mHandler.post(() -> {
+                if (mAnalysisSize != null && mSession != null) {
+                    listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
+                }
+            });
+        }
+    }
+
+    /**
+     * Adds (or with null removes) a preview surface to the camera session. Returns once the session
+     * has been recreated so that the caller may release the surface afterwards.
+     */
+    public void setPreviewSurface(Surface surface) {
+        if (mHandler == null) return;
+        final CountDownLatch done = new CountDownLatch(1);
+        mHandler.post(() -> {
+            mPreview = surface;
+            if (mCamera != null && mReader != null) {
+                if (mSession != null) {
+                    mSession.close();
+                    mSession = null;
+                }
+                createSession();
+            }
+            done.countDown();
+        });
+        if (surface == null) {
+            try {
+                done.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -101,7 +166,7 @@ public class HailoVisionService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) {
-        return null;
+        return mBinder;
     }
 
     @Override
@@ -165,6 +230,7 @@ public class HailoVisionService extends Service {
                 return;
             }
             Log.i(TAG, "using camera " + cameraId + " at " + size);
+            mAnalysisSize = size;
             mReader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             mReader.setOnImageAvailableListener(this::onImage, mHandler);
             manager.openCamera(cameraId, mStateCallback, mHandler);
@@ -198,13 +264,7 @@ public class HailoVisionService extends Service {
         @Override
         public void onOpened(CameraDevice camera) {
             mCamera = camera;
-            try {
-                camera.createCaptureSession(Collections.singletonList(mReader.getSurface()),
-                        mSessionCallback, mHandler);
-            } catch (CameraAccessException e) {
-                Log.e(TAG, "createCaptureSession failed", e);
-                scheduleRestart();
-            }
+            createSession();
         }
 
         @Override
@@ -220,6 +280,19 @@ public class HailoVisionService extends Service {
         }
     };
 
+    /** Creates the capture session for the analysis reader and, when set, the preview surface. */
+    private void createSession() {
+        final List<Surface> surfaces = new ArrayList<>();
+        surfaces.add(mReader.getSurface());
+        if (mPreview != null && mPreview.isValid()) surfaces.add(mPreview);
+        try {
+            mCamera.createCaptureSession(surfaces, mSessionCallback, mHandler);
+        } catch (CameraAccessException | IllegalStateException e) {
+            Log.e(TAG, "createCaptureSession failed", e);
+            scheduleRestart();
+        }
+    }
+
     private final CameraCaptureSession.StateCallback mSessionCallback = new CameraCaptureSession.StateCallback() {
         @Override
         public void onConfigured(CameraCaptureSession session) {
@@ -227,10 +300,15 @@ public class HailoVisionService extends Service {
             try {
                 CaptureRequest.Builder request = mCamera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 request.addTarget(mReader.getSurface());
+                if (mPreview != null && mPreview.isValid()) request.addTarget(mPreview);
                 session.setRepeatingRequest(request.build(), null, mHandler);
                 mStatsStartMs = System.currentTimeMillis();
-                Log.i(TAG, "streaming");
-            } catch (CameraAccessException e) {
+                Log.i(TAG, "streaming" + (mPreview != null ? " with preview" : ""));
+                final Listener listener = mListener;
+                if (listener != null && mAnalysisSize != null) {
+                    listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
+                }
+            } catch (CameraAccessException | IllegalStateException e) {
                 Log.e(TAG, "setRepeatingRequest failed", e);
                 scheduleRestart();
             }
@@ -290,11 +368,15 @@ public class HailoVisionService extends Service {
             ensureFrameMemory(w * h * 3);
             YuvConverter.toRgb(image, mFrameBuffer);
             Detection[] detections;
+            final long t0 = System.nanoTime();
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.dup(mFrameMemory.getFileDescriptor())) {
                 detections = detector.detect(fd, w, h, MIN_SCORE);
             }
+            final double detectMs = (System.nanoTime() - t0) / 1e6;
             mStatsFrames++;
             publish(detections);
+            final Listener listener = mListener;
+            if (listener != null) listener.onResult(detections, w, h, mFps, detectMs);
         } catch (RemoteException | java.io.IOException | ErrnoException | RuntimeException e) {
             mStatsErrors++;
             Log.w(TAG, "detect failed: " + e);
@@ -342,6 +424,7 @@ public class HailoVisionService extends Service {
     private void logStats() {
         final long now = System.currentTimeMillis();
         final long elapsed = now - mStatsStartMs;
+        if (elapsed >= 1000) mFps = mStatsFrames * 1000.0f / elapsed;
         if (elapsed < STATS_INTERVAL_MS) return;
         Log.i(TAG, String.format("%.1f fps, %d errors, last: [%s]", mStatsFrames * 1000.0 / elapsed, mStatsErrors,
                 mLastSummary));
