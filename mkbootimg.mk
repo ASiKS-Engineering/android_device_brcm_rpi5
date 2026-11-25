@@ -8,7 +8,7 @@ DEVICE_PATH := device/brcm/rpi5
 KERNEL_PATH := device/brcm/rpi5-kernel
 
 RPI_BOOT_OUT := $(PRODUCT_OUT)/rpiboot
-$(RPI_BOOT_OUT): $(INSTALLED_RAMDISK_TARGET)
+$(RPI_BOOT_OUT): $(INSTALLED_RAMDISK_TARGET) $(wildcard $(DEVICE_PATH)/boot/*) $(KERNEL_PATH)/Image
 	mkdir -p $(RPI_BOOT_OUT)
 	mkdir -p $(RPI_BOOT_OUT)/overlays
 	cp $(DEVICE_PATH)/boot/* $(RPI_BOOT_OUT)
@@ -17,6 +17,7 @@ $(RPI_BOOT_OUT): $(INSTALLED_RAMDISK_TARGET)
 	cp $(KERNEL_PATH)/overlays/* $(RPI_BOOT_OUT)/overlays
 	cp $(PRODUCT_OUT)/ramdisk.img $(RPI_BOOT_OUT)
 	echo $(BOARD_KERNEL_CMDLINE) > $(RPI_BOOT_OUT)/cmdline.txt
+	touch $(RPI_BOOT_OUT)
 
 $(INSTALLED_BOOTIMAGE_TARGET): $(RPI_BOOT_OUT)
 	$(call pretty,"Target boot image: $@")
