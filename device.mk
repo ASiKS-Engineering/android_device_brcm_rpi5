@@ -114,7 +114,12 @@ PRODUCT_PACKAGES += \
 # Hailo
 PRODUCT_PACKAGES += \
     hailo_service \
-    hailo_service_config
+    hailo_service_config \
+    hailo_detector \
+    hailo_detector_test \
+    HailoVision \
+    privapp-permissions-com.asiks.hailovision.xml \
+    default-permissions-com.asiks.hailovision.xml
 
 # One-shot boot order (Reboot to recovery: SD -> NVMe)
 PRODUCT_PACKAGES += \

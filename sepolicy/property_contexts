@@ -17,6 +17,7 @@ persist.vendor.hailo.config      u:object_r:vendor_hailo_config_prop:s0
 persist.vendor.hailo.model_path  u:object_r:vendor_hailo_config_prop:s0
 vendor.hailo.status              u:object_r:vendor_hailo_config_prop:s0
 vendor.hailo.rt_status           u:object_r:vendor_hailo_config_prop:s0
+vendor.hailo.detector            u:object_r:vendor_hailo_config_prop:s0
 
 # Graphics
 vendor.hwc.drm.ctm         u:object_r:vendor_hwc_config_prop:s0

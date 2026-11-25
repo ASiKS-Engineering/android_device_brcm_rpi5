@@ -17,3 +17,37 @@ prebuilt_etc {
     sub_dir: "hailo",
     filename_from_src: true,
 }
+
+cc_binary {
+    name: "hailo_detector",
+    vendor: true,
+    srcs: ["hailo_detector.cpp"],
+    local_include_dirs: ["include"],
+    shared_libs: [
+        "liblog",
+        "libbinder_ndk",
+    ],
+    static_libs: ["vendor.asiks.hailo-V1-ndk"],
+    cflags: [
+        "-Wall",
+        "-Wno-unused-parameter",
+    ],
+    init_rc: ["hailo_detector.rc"],
+    vintf_fragments: ["hailo_detector.xml"],
+}
+
+// Command line client for the AIDL service, for bring-up tests on the device.
+cc_binary {
+    name: "hailo_detector_test",
+    vendor: true,
+    srcs: ["test/hailo_detector_test.cpp"],
+    shared_libs: [
+        "liblog",
+        "libbinder_ndk",
+    ],
+    static_libs: ["vendor.asiks.hailo-V1-ndk"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

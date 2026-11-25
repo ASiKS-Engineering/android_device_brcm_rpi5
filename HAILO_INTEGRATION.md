@@ -263,6 +263,35 @@ This device tree already contains the relevant hooks:
 
 The Hailo integration should be wired into those existing locations instead of adding AI logic to the app layer.
 
+## Camera and detection pipeline
+
+```
+CSI camera (Arducam IMX477, CAM/DISP 1)
+  -> libcamera HAL (camera id 1000)
+  -> HailoVision (priv-app, Camera2 ImageReader, YUV -> RGB888, <= 10 fps)
+  -> vendor.asiks.hailo.IHailoDetector/default (AIDL, frame in a memfd)
+  -> hailo_detector (vendor daemon, libhailort, yolov8n NMS_BY_CLASS)
+  -> Detection[] (class, label, score, normalized box)
+  -> broadcast com.asiks.hailovision.action.DETECTIONS + logcat tag HailoVision
+```
+
+- The camera is selected in `config.txt` with `dtoverlay=imx477,cam1` (`camera_auto_detect=0`).
+- The CSI camera is reserved for HailoVision. The rear view app only uses the external USB capture device
+  (`LENS_FACING_EXTERNAL`), the external provider never reports the CSI nodes.
+- `hailo/aidl` is a frozen (V1) `@VintfStability` AIDL interface. It has to stay frozen, otherwise `assemble_vintf`
+  drops the HAL from the manifest in the `cp2a` release configuration and `servicemanager` rejects the registration.
+- `hailo_detector` is started by `persist.vendor.hailo.enabled=1` like `hailo_service`, publishes its state in
+  `vendor.hailo.detector` (`starting`, `ready`, `lib_missing`, `model_missing`, ...) and retries until the runtime is up.
+  It accepts any RGB888 frame size and letterboxes it to the model input.
+- Bring-up tools: `hailo_detector --selftest [file.rgb width height]` runs the model without binder;
+  `hailo_detector_test [file.rgb width height]` calls the AIDL service.
+- HailoVision gets `CAMERA` through `default-permissions-com.asiks.hailovision.xml`. If it is missing after an update,
+  `adb shell pm grant com.asiks.hailovision android.permission.CAMERA`.
+- Measured on the device: yolov8n on the Hailo-8 reaches ~417 FPS pipelined (8 ms single frame); letterbox, inference and
+  parsing take ~8.6 ms per frame. A COCO test image with a stop sign is detected with score 0.95.
+- yolov8n is a COCO model, so it knows `stop sign` and `traffic light` but no speed limit signs and no lanes. Those need
+  their own models (see below).
+
 ## Practical recommendation
 
 For this project, the cleanest stack is:

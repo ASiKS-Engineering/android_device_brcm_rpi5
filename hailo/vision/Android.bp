@@ -1,0 +1,27 @@
+android_app {
+    name: "HailoVision",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    resource_dirs: ["res"],
+    platform_apis: true,
+    privileged: true,
+    certificate: "platform",
+    static_libs: ["vendor.asiks.hailo-V1-java"],
+    optimize: {
+        enabled: false,
+    },
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-com.asiks.hailovision.xml",
+    sub_dir: "permissions",
+    src: "privapp-permissions-com.asiks.hailovision.xml",
+    filename_from_src: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-com.asiks.hailovision.xml",
+    sub_dir: "default-permissions",
+    src: "default-permissions-com.asiks.hailovision.xml",
+    filename_from_src: true,
+}

@@ -1,0 +1,16 @@
+service vendor.hailo_detector /vendor/bin/hailo_detector
+    class late_start
+    disabled
+    user system
+    group system
+    interface aidl vendor.asiks.hailo.IHailoDetector/default
+    setenv HAILORT_LOGGER_PATH /data/vendor/hailo
+    oneshot
+
+# Started together with hailo_service by the same switch. The detector waits for libhailort and
+# the accelerator itself, so the order does not matter.
+on property:persist.vendor.hailo.enabled=1
+    start vendor.hailo_detector
+
+on property:persist.vendor.hailo.enabled=0
+    stop vendor.hailo_detector

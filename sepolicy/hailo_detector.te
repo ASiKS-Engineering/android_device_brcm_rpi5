@@ -1,0 +1,33 @@
+# AIDL service vendor.asiks.hailo.IHailoDetector/default: object detection on the Hailo-8.
+type hailo_detector, domain;
+init_daemon_domain(hailo_detector)
+
+type hailo_detector_service, service_manager_type;
+
+binder_use(hailo_detector)
+add_service(hailo_detector, hailo_detector_service)
+
+# Hailo PCIe character device (ioctl + vdma mmap)
+allow hailo_detector hailo_device:chr_file rw_file_perms;
+
+# Config, model, libhailort (dlopen from /vendor/lib64)
+allow hailo_detector hailo_vendor_configs_file:dir r_dir_perms;
+allow hailo_detector hailo_vendor_configs_file:file r_file_perms;
+r_dir_file(hailo_detector, vendor_file)
+allow hailo_detector vendor_file:file { execute map };
+
+# HAILORT_LOGGER_PATH=/data/vendor/hailo
+allow hailo_detector hailo_data_file:dir create_dir_perms;
+allow hailo_detector hailo_data_file:file create_file_perms;
+
+# Frames arrive as memfd/ashmem file descriptors from the client
+allow hailo_detector appdomain_tmpfs:file { getattr read map };
+allow hailo_detector appdomain_tmpfs:memfd_file { getattr read map };
+
+# vendor.hailo.detector state property
+set_prop(hailo_detector, vendor_hailo_config_prop)
+get_prop(hailo_detector, vendor_hailo_config_prop)
+
+# Platform-signed apps (the camera pipeline app) may use the service
+allow platform_app hailo_detector_service:service_manager find;
+binder_call(platform_app, hailo_detector)

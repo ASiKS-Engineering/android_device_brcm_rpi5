@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CAMERA is a runtime permission and this app has no activity to ask for it. -->
+<exceptions>
+    <exception package="com.asiks.hailovision">
+        <permission name="android.permission.CAMERA" fixed="false"/>
+    </exception>
+</exceptions>

@@ -9,6 +9,7 @@
 /dev/hailo[0-9]+             u:object_r:hailo_device:s0
 /data/vendor/hailo(/.*)?     u:object_r:hailo_data_file:s0
 /vendor/bin/hailo_service    u:object_r:hailo_service_exec:s0
+/vendor/bin/hailo_detector   u:object_r:hailo_detector_exec:s0
 /vendor/etc/hailo(/.*)?      u:object_r:hailo_vendor_configs_file:s0
 
 # Graphics
