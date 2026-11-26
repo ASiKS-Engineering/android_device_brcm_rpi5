@@ -208,6 +208,10 @@ class Runtime {
     int inputWidth() const { return inW_; }
     int inputHeight() const { return inH_; }
 
+    // Time the accelerator was busy with the last frame: from sending it until the result was read,
+    // which is how HailoRT's own monitor defines device utilization.
+    double lastInferMs() const { return lastInferMs_; }
+
     // Letterboxes an RGB888 frame into the model input, runs it and returns the detections.
     bool detect(const uint8_t* rgb, int w, int h, float minScore, std::vector<Detection>* out) {
         const float scale = std::min(static_cast<float>(inW_) / w, static_cast<float>(inH_) / h);
@@ -226,10 +230,12 @@ class Runtime {
             }
         }
 
+        const auto inferStart = std::chrono::steady_clock::now();
         if (api_.writeRaw(in_, inBuf_.data(), inSize_) != HAILO_SUCCESS ||
             api_.readRaw(out_, outBuf_.data(), outSize_) != HAILO_SUCCESS) {
             return false;
         }
+        lastInferMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - inferStart).count();
 
         // NMS_BY_CLASS: per class a float32 count followed by that many hailo_bbox_float32_t.
         const float* p = reinterpret_cast<const float*>(outBuf_.data());
@@ -274,6 +280,7 @@ class Runtime {
     hailo_output_vstream out_ = nullptr;
     bool streamsCreated_ = false;
     size_t inSize_ = 0, outSize_ = 0;
+    double lastInferMs_ = 0;
     int inW_ = 0, inH_ = 0, numClasses_ = 0;
     std::vector<uint8_t> inBuf_, outBuf_;
 };
@@ -307,10 +314,10 @@ class HailoDetector : public aidl::vendor::asiks::hailo::BnHailoDetector {
 
     ndk::ScopedAStatus getStatus(std::string* _aidl_return) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        char buf[96];
+        char buf[128];
         if (ready_ && frames_ > 0) {
-            snprintf(buf, sizeof(buf), "ready frames=%llu avg_ms=%.1f", static_cast<unsigned long long>(frames_),
-                     totalMs_ / frames_);
+            snprintf(buf, sizeof(buf), "ready frames=%llu avg_ms=%.1f npu=%.1f",
+                     static_cast<unsigned long long>(frames_), totalMs_ / frames_, npuUtilizationLocked());
             *_aidl_return = buf;
         } else {
             *_aidl_return = status_;
@@ -353,6 +360,7 @@ class HailoDetector : public aidl::vendor::asiks::hailo::BnHailoDetector {
             if (ok) {
                 frames_++;
                 totalMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                recordBusyLocked(runtime_.lastInferMs());
             }
         }
         munmap(map, bytes);
@@ -365,12 +373,38 @@ class HailoDetector : public aidl::vendor::asiks::hailo::BnHailoDetector {
         return ndk::ScopedAStatus::fromExceptionCodeWithMessage(EX_ILLEGAL_STATE, "detector not ready");
     }
 
+    using Clock = std::chrono::steady_clock;
+
+    // Busy time is summed over one second windows; the last complete window is the reported value.
+    void recordBusyLocked(double busyMs) {
+        const auto now = Clock::now();
+        if (windowStart_ == Clock::time_point()) windowStart_ = now;
+        busyMs_ += busyMs;
+        lastFrameAt_ = now;
+        const double windowMs = std::chrono::duration<double, std::milli>(now - windowStart_).count();
+        if (windowMs >= 1000.0) {
+            npuUtilization_ = std::min(100.0, busyMs_ * 100.0 / windowMs);
+            busyMs_ = 0;
+            windowStart_ = now;
+        }
+    }
+
+    // 0 when no frame arrived for a while, otherwise the last complete window.
+    double npuUtilizationLocked() const {
+        if (Clock::now() - lastFrameAt_ > std::chrono::seconds(2)) return 0.0;
+        return npuUtilization_;
+    }
+
     std::mutex mutex_;
     Runtime runtime_;
     bool ready_ = false;
     std::string status_ = "starting";
     uint64_t frames_ = 0;
     double totalMs_ = 0;
+    double busyMs_ = 0;
+    double npuUtilization_ = 0;
+    Clock::time_point windowStart_;
+    Clock::time_point lastFrameAt_;
 };
 
 }  // namespace

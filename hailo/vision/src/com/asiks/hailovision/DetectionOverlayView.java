@@ -20,14 +20,23 @@ final class DetectionOverlayView extends View {
 
     private Detection[] mDetections = new Detection[0];
     private String mStatus = "";
+    private float mNpuPercent;
 
     DetectionOverlayView(Context context) {
         super(context);
         final float density = context.getResources().getDisplayMetrics().density;
+        mDensity = density;
         mBoxPaint.setStyle(Paint.Style.STROKE);
         mBoxPaint.setStrokeWidth(3 * density);
         mTextPaint.setTextSize(16 * density);
         mTextPaint.setColor(Color.WHITE);
+    }
+
+    private final float mDensity;
+
+    /** Hailo-8 utilization in percent, drawn as a bar in the top right corner. */
+    void setNpu(float percent) {
+        mNpuPercent = Math.max(0f, Math.min(100f, percent));
     }
 
     void setResult(Detection[] detections, String status) {
@@ -76,5 +85,28 @@ final class DetectionOverlayView extends View {
             mTextPaint.setColor(Color.WHITE);
             canvas.drawText(mStatus, 2 * pad, mTextBounds.height() + 1.5f * pad, mTextPaint);
         }
+
+        drawNpuBar(canvas, w, pad);
+    }
+
+    /** "NPU 7%" with a bar that turns from green to red with the load. */
+    private void drawNpuBar(Canvas canvas, int w, float pad) {
+        final String label = String.format("NPU %.0f%%", mNpuPercent);
+        mTextPaint.getTextBounds(label, 0, label.length(), mTextBounds);
+        final float barW = 140 * mDensity;
+        final float barH = mTextBounds.height() + 3 * pad;
+        final float left = w - barW - 4 * pad;
+        final float top = 0;
+
+        mFillPaint.setColor(0xaa000000);
+        canvas.drawRect(left, top, w, barH + 2 * pad, mFillPaint);
+        mFillPaint.setColor(0xff333333);
+        canvas.drawRect(left + pad, top + barH - pad, w - pad, top + barH + pad, mFillPaint);
+        final float t = mNpuPercent / 100f;
+        mFillPaint.setColor(Color.HSVToColor(new float[] {120f * (1f - t), 0.9f, 1f}));
+        canvas.drawRect(left + pad, top + barH - pad, left + pad + (w - left - 2 * pad) * t, top + barH + pad,
+                mFillPaint);
+        mTextPaint.setColor(Color.WHITE);
+        canvas.drawText(label, left + pad, mTextBounds.height() + 1.2f * pad, mTextPaint);
     }
 }

@@ -118,6 +118,7 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
         @Override
         public void run() {
             if (System.currentTimeMillis() - mLastResultMs > STALE_MS) {
+                mOverlay.setNpu(0);
                 mOverlay.setResult(new Detection[0], mStreamW == 0
                         ? "Waiting for hailo_detector and the camera ..."
                         : "No frames analysed - detector not ready?");
@@ -140,7 +141,7 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
     }
 
     @Override
-    public void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs) {
+    public void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs, float npuPercent) {
         final String status = String.format("%dx%d  %.1f fps  detect %.1f ms  %d object(s)", frame.getWidth(),
                 frame.getHeight(), fps, detectMs, detections.length);
         runOnUiThread(() -> {
@@ -151,6 +152,7 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
                 mContainer.setAspect(mStreamW, mStreamH);
             }
             mImage.setImageBitmap(frame);
+            mOverlay.setNpu(npuPercent);
             mOverlay.setResult(detections, status);
         });
     }

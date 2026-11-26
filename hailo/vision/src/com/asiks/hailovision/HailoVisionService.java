@@ -57,8 +57,8 @@ public class HailoVisionService extends Service {
         /** The camera is streaming; frames are analysed at this size. */
         void onStreaming(int width, int height);
 
-        /** {@code frame} is the exact image that was sent to the detector. */
-        void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs);
+        /** {@code frame} is the exact image that was sent to the detector; npuPercent is the Hailo-8 load. */
+        void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs, float npuPercent);
     }
 
     public class LocalBinder extends Binder {
@@ -101,6 +101,8 @@ public class HailoVisionService extends Service {
     private volatile Listener mListener;
     private Size mAnalysisSize;
     private float mFps;
+    private float mNpuPercent;
+    private long mLastStatusMs;
 
     /** Registers the viewer. Replays the stream size if the camera is already running. */
     public void setListener(Listener listener) {
@@ -377,11 +379,33 @@ public class HailoVisionService extends Service {
             final double detectMs = (System.nanoTime() - t0) / 1e6;
             mStatsFrames++;
             publish(detections);
+            updateNpuUtilization(detector);
             final Listener listener = mListener;
-            if (listener != null) listener.onResult(detections, toBitmap(w, h), mFps, detectMs);
+            if (listener != null) listener.onResult(detections, toBitmap(w, h), mFps, detectMs, mNpuPercent);
         } catch (RemoteException | java.io.IOException | ErrnoException | RuntimeException e) {
             mStatsErrors++;
             Log.w(TAG, "detect failed: " + e);
+        }
+    }
+
+    /**
+     * Reads the accelerator utilization from the detector status ("ready frames=.. avg_ms=.. npu=7.4") at
+     * most once per second.
+     */
+    private void updateNpuUtilization(IHailoDetector detector) {
+        final long now = System.currentTimeMillis();
+        if (now - mLastStatusMs < 1000) return;
+        mLastStatusMs = now;
+        try {
+            final String status = detector.getStatus();
+            final int i = status.indexOf("npu=");
+            if (i >= 0) {
+                int end = status.indexOf(' ', i);
+                if (end < 0) end = status.length();
+                mNpuPercent = Float.parseFloat(status.substring(i + 4, end));
+            }
+        } catch (RemoteException | NumberFormatException e) {
+            Log.w(TAG, "cannot read detector status: " + e);
         }
     }
 
