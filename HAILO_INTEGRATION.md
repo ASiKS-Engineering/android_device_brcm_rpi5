@@ -270,7 +270,7 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
   -> libcamera HAL (camera id 1000)
   -> HailoVision (priv-app, Camera2 ImageReader, YUV -> RGB888, <= 10 fps)
   -> vendor.asiks.hailo.IHailoDetector/default (AIDL, frame in a memfd)
-  -> hailo_detector (vendor daemon, libhailort, yolov8n NMS_BY_CLASS)
+  -> hailo_detector (vendor daemon, libhailort, yolov11s NMS_BY_CLASS)
   -> Detection[] (class, label, score, normalized box)
   -> broadcast com.asiks.hailovision.action.DETECTIONS + logcat tag HailoVision
 ```
@@ -289,7 +289,11 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
   `adb shell pm grant com.asiks.hailovision android.permission.CAMERA`.
 - Measured on the device: yolov8n on the Hailo-8 reaches ~417 FPS pipelined (8 ms single frame); letterbox, inference and
   parsing take ~8.6 ms per frame. A COCO test image with a stop sign is detected with score 0.95.
-- yolov8n is a COCO model, so it knows `stop sign` and `traffic light` but no speed limit signs and no lanes. Those need
+- The default model is `yolov11s` from the Hailo Model Zoo v2.20.0
+  (`fetch_hailo_model.ps1 -Url https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/ModelZoo/Compiled/v2.20.0/hailo8/yolov11s.hef -Force`).
+  It loads without detector changes; on the device the self test takes ~22 ms per frame (letterbox, inference, parsing)
+  and HailoVision shows ~18 % NPU load at ~9 fps. Ultralytics weights are AGPL-3.0.
+- yolov8n/yolov11s are COCO models, so they know `stop sign` and `traffic light` but no speed limit signs and no lanes. Those need
   their own models (see below).
 
 ## Practical recommendation
