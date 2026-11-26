@@ -1,4 +1,5 @@
 cameras:
+  # CSI port 0 (CAM/DISP 0) on the Pi 5: RP1 i2c@88000
   "/base/axi/pcie@1000120000/rp1/i2c@88000/imx219@10":
     location: back
     rotation: 0
@@ -21,5 +22,31 @@ cameras:
     location: back
     rotation: 0
   "/base/axi/pcie@1000120000/rp1/i2c@88000/ov64a40@36":
+    location: back
+    rotation: 0
+  # CSI port 1 (CAM/DISP 1): RP1 i2c@80000. Without these entries libcamera reports the camera as
+  # LENS_FACING_EXTERNAL, which makes it indistinguishable from the USB capture device.
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx219@10":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx296@1a":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx477@1a":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx500@1a":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx519@1a":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/imx708@1a":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/ov5647@36":
+    location: back
+    rotation: 0
+  "/base/axi/pcie@1000120000/rp1/i2c@80000/ov64a40@36":
     location: back
     rotation: 0

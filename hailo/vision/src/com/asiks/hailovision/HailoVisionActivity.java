@@ -74,9 +74,20 @@ public class HailoVisionActivity extends Activity
     protected void onStart() {
         super.onStart();
         final Intent intent = new Intent(this, HailoVisionService.class);
-        startForegroundService(intent);
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(intent);
+        }
         bindService(intent, mConnection, Context.BIND_AUTO_CREATE);
         mMain.postDelayed(mStaleCheck, STALE_MS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startForegroundService(new Intent(this, HailoVisionService.class));
+        } else {
+            mOverlay.setStatus("CAMERA permission denied");
+        }
     }
 
     @Override

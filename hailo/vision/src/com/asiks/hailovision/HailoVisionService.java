@@ -78,6 +78,7 @@ public class HailoVisionService extends Service {
     private HandlerThread mThread;
     private Handler mHandler;
     private boolean mStarted;
+    private boolean mForeground;
 
     private CameraDevice mCamera;
     private CameraCaptureSession mSession;
@@ -144,16 +145,32 @@ public class HailoVisionService extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, getString(R.string.app_name),
                 NotificationManager.IMPORTANCE_MIN));
+        enterForeground();
+    }
+
+    /** Becomes a camera foreground service. Fails (without crashing) while CAMERA is not granted. */
+    private void enterForeground() {
+        if (mForeground) return;
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle(getString(R.string.notification_title))
                 .setContentText(getString(R.string.notification_text))
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .build();
-        startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+        try {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA);
+            mForeground = true;
+        } catch (SecurityException e) {
+            Log.e(TAG, "cannot run as camera foreground service: " + e.getMessage());
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        enterForeground();
+        if (!mForeground) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (!mStarted) {
             mStarted = true;
             mThread = new HandlerThread("hailovision");
