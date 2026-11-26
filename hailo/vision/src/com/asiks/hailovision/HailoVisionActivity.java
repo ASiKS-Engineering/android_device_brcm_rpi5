@@ -7,37 +7,34 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.Gravity;
-import android.view.Surface;
-import android.view.TextureView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import vendor.asiks.hailo.Detection;
 
 /**
- * Test viewer: live camera preview with the detections of the Hailo-8 drawn on top. The camera stays
- * owned by HailoVisionService, this activity only adds a preview surface to its session.
+ * Test viewer: shows the frames that HailoVisionService sends to the Hailo-8, with the detections drawn
+ * on top. The camera stays owned by the service; the viewer only listens, so what you see is exactly what
+ * the detector sees.
  */
-public class HailoVisionActivity extends Activity
-        implements TextureView.SurfaceTextureListener, HailoVisionService.Listener {
+public class HailoVisionActivity extends Activity implements HailoVisionService.Listener {
     private static final long STALE_MS = 2500;
 
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private AspectFrameLayout mContainer;
-    private TextureView mTextureView;
+    private ImageView mImage;
     private DetectionOverlayView mOverlay;
 
     private HailoVisionService mService;
-    private SurfaceTexture mTexture;
-    private Surface mSurface;
     private int mStreamW;
     private int mStreamH;
     private long mLastResultMs;
@@ -51,10 +48,10 @@ public class HailoVisionActivity extends Activity
         final FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         mContainer = new AspectFrameLayout(this);
-        mTextureView = new TextureView(this);
-        mTextureView.setSurfaceTextureListener(this);
+        mImage = new ImageView(this);
+        mImage.setScaleType(ImageView.ScaleType.FIT_XY);
         mOverlay = new DetectionOverlayView(this);
-        mContainer.addView(mTextureView, new FrameLayout.LayoutParams(
+        mContainer.addView(mImage, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         mContainer.addView(mOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -93,7 +90,6 @@ public class HailoVisionActivity extends Activity
     @Override
     protected void onStop() {
         mMain.removeCallbacks(mStaleCheck);
-        detach();
         if (mService != null) mService.setListener(null);
         if (mBound) {
             unbindService(mConnection);
@@ -123,27 +119,12 @@ public class HailoVisionActivity extends Activity
         public void run() {
             if (System.currentTimeMillis() - mLastResultMs > STALE_MS) {
                 mOverlay.setResult(new Detection[0], mStreamW == 0
-                        ? "Waiting for hailo_detector (persist.vendor.hailo.enabled=1?) and the camera ..."
+                        ? "Waiting for hailo_detector and the camera ..."
                         : "No frames analysed - detector not ready?");
             }
             mMain.postDelayed(this, STALE_MS);
         }
     };
-
-    /** Hands the preview to the service once both the stream size and the texture are known. */
-    private void attach() {
-        if (mService == null || mTexture == null || mStreamW == 0 || mSurface != null) return;
-        mTexture.setDefaultBufferSize(mStreamW, mStreamH);
-        mSurface = new Surface(mTexture);
-        mService.setPreviewSurface(mSurface);
-    }
-
-    private void detach() {
-        if (mSurface == null) return;
-        if (mService != null) mService.setPreviewSurface(null);
-        mSurface.release();
-        mSurface = null;
-    }
 
     // HailoVisionService.Listener, called on the pipeline thread.
 
@@ -155,38 +136,22 @@ public class HailoVisionActivity extends Activity
                 mStreamH = height;
                 mContainer.setAspect(width, height);
             }
-            attach();
         });
     }
 
     @Override
-    public void onResult(Detection[] detections, int frameWidth, int frameHeight, float fps, double detectMs) {
-        final String status = String.format("%dx%d  %.1f fps  detect %.1f ms  %d object(s)", frameWidth,
-                frameHeight, fps, detectMs, detections.length);
+    public void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs) {
+        final String status = String.format("%dx%d  %.1f fps  detect %.1f ms  %d object(s)", frame.getWidth(),
+                frame.getHeight(), fps, detectMs, detections.length);
         runOnUiThread(() -> {
             mLastResultMs = System.currentTimeMillis();
+            if (mStreamW != frame.getWidth() || mStreamH != frame.getHeight()) {
+                mStreamW = frame.getWidth();
+                mStreamH = frame.getHeight();
+                mContainer.setAspect(mStreamW, mStreamH);
+            }
+            mImage.setImageBitmap(frame);
             mOverlay.setResult(detections, status);
         });
     }
-
-    // TextureView.SurfaceTextureListener
-
-    @Override
-    public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
-        mTexture = texture;
-        attach();
-    }
-
-    @Override
-    public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
-        detach();
-        mTexture = null;
-        return true;
-    }
-
-    @Override
-    public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {}
-
-    @Override
-    public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 }

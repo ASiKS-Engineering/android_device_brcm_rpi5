@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
@@ -24,6 +25,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SharedMemory;
+import android.os.SystemProperties;
 import android.system.ErrnoException;
 import android.util.Log;
 import android.util.Size;
@@ -55,7 +57,8 @@ public class HailoVisionService extends Service {
         /** The camera is streaming; frames are analysed at this size. */
         void onStreaming(int width, int height);
 
-        void onResult(Detection[] detections, int frameWidth, int frameHeight, float fps, double detectMs);
+        /** {@code frame} is the exact image that was sent to the detector. */
+        void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs);
     }
 
     public class LocalBinder extends Binder {
@@ -96,7 +99,6 @@ public class HailoVisionService extends Service {
     private String mLastSummary = "";
 
     private volatile Listener mListener;
-    private Surface mPreview;
     private Size mAnalysisSize;
     private float mFps;
 
@@ -109,33 +111,6 @@ public class HailoVisionService extends Service {
                     listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
                 }
             });
-        }
-    }
-
-    /**
-     * Adds (or with null removes) a preview surface to the camera session. Returns once the session
-     * has been recreated so that the caller may release the surface afterwards.
-     */
-    public void setPreviewSurface(Surface surface) {
-        if (mHandler == null) return;
-        final CountDownLatch done = new CountDownLatch(1);
-        mHandler.post(() -> {
-            mPreview = surface;
-            if (mCamera != null && mReader != null) {
-                if (mSession != null) {
-                    mSession.close();
-                    mSession = null;
-                }
-                createSession();
-            }
-            done.countDown();
-        });
-        if (surface == null) {
-            try {
-                done.await(2, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
         }
     }
 
@@ -260,6 +235,17 @@ public class HailoVisionService extends Service {
     /** Smallest size that is at least TARGET_WIDTH x TARGET_HEIGHT, otherwise the largest one. */
     private static Size chooseSize(Size[] sizes) {
         if (sizes == null || sizes.length == 0) return null;
+        StringBuilder all = new StringBuilder();
+        for (Size s : sizes) all.append(s).append(' ');
+        Log.i(TAG, "YUV_420_888 sizes: " + all);
+        // Test override: adb shell setprop debug.hailovision.size 1280x720
+        final String override = SystemProperties.get("debug.hailovision.size", "");
+        for (Size s : sizes) {
+            if (override.equals(s.getWidth() + "x" + s.getHeight())) {
+                Log.i(TAG, "size override " + override);
+                return s;
+            }
+        }
         Size best = null;
         for (Size s : sizes) {
             if (s.getWidth() >= TARGET_WIDTH && s.getHeight() >= TARGET_HEIGHT
@@ -301,7 +287,6 @@ public class HailoVisionService extends Service {
     private void createSession() {
         final List<Surface> surfaces = new ArrayList<>();
         surfaces.add(mReader.getSurface());
-        if (mPreview != null && mPreview.isValid()) surfaces.add(mPreview);
         try {
             mCamera.createCaptureSession(surfaces, mSessionCallback, mHandler);
         } catch (CameraAccessException | IllegalStateException e) {
@@ -317,10 +302,9 @@ public class HailoVisionService extends Service {
             try {
                 CaptureRequest.Builder request = mCamera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 request.addTarget(mReader.getSurface());
-                if (mPreview != null && mPreview.isValid()) request.addTarget(mPreview);
                 session.setRepeatingRequest(request.build(), null, mHandler);
                 mStatsStartMs = System.currentTimeMillis();
-                Log.i(TAG, "streaming" + (mPreview != null ? " with preview" : ""));
+                Log.i(TAG, "streaming");
                 final Listener listener = mListener;
                 if (listener != null && mAnalysisSize != null) {
                     listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
@@ -381,6 +365,7 @@ public class HailoVisionService extends Service {
         }
         final int w = image.getWidth();
         final int h = image.getHeight();
+        logFrameLayoutOnce(image);
         try {
             ensureFrameMemory(w * h * 3);
             YuvConverter.toRgb(image, mFrameBuffer);
@@ -393,11 +378,57 @@ public class HailoVisionService extends Service {
             mStatsFrames++;
             publish(detections);
             final Listener listener = mListener;
-            if (listener != null) listener.onResult(detections, w, h, mFps, detectMs);
+            if (listener != null) listener.onResult(detections, toBitmap(w, h), mFps, detectMs);
         } catch (RemoteException | java.io.IOException | ErrnoException | RuntimeException e) {
             mStatsErrors++;
             Log.w(TAG, "detect failed: " + e);
         }
+    }
+
+    /** The RGB frame that was just sent to the detector, as a bitmap for the viewer. */
+    private Bitmap toBitmap(int w, int h) {
+        final int[] pixels = new int[w * h];
+        final ByteBuffer b = mFrameBuffer;
+        int o = 0;
+        for (int i = 0; i < pixels.length; i++, o += 3) {
+            pixels[i] = 0xff000000 | ((b.get(o) & 0xff) << 16) | ((b.get(o + 1) & 0xff) << 8) | (b.get(o + 2) & 0xff);
+        }
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
+    }
+
+    private int mLoggedLayoutW;
+    private int mLoggedLayoutCount;
+
+    /**
+     * Logs the plane layout of the first frames and whether every row of the luma plane is identical.
+     * Identical rows over the whole height cannot come from a real image; that points at a stride
+     * problem in the camera HAL (every row read from the same memory).
+     */
+    private void logFrameLayoutOnce(Image image) {
+        if (mLoggedLayoutW == image.getWidth() && mLoggedLayoutCount >= 3) return;
+        if (mLoggedLayoutW != image.getWidth()) mLoggedLayoutCount = 0;
+        mLoggedLayoutW = image.getWidth();
+        mLoggedLayoutCount++;
+
+        final Image.Plane[] planes = image.getPlanes();
+        final ByteBuffer y = planes[0].getBuffer();
+        final int w = image.getWidth();
+        final int h = image.getHeight();
+        final int stride = planes[0].getRowStride();
+        int differing = 0;
+        long checked = 0;
+        for (int row = 1; row < h; row++) {
+            checked++;
+            boolean same = true;
+            for (int x = 0; x < w && same; x += 7) {
+                if (y.get(row * stride + x) != y.get(x)) same = false;
+            }
+            if (!same) differing++;
+        }
+        Log.i(TAG, String.format("frame %dx%d format=0x%x stride Y=%d U=%d/%d V=%d/%d, rows differing from row 0: %d of %d%s",
+                w, h, image.getFormat(), stride, planes[1].getRowStride(), planes[1].getPixelStride(),
+                planes[2].getRowStride(), planes[2].getPixelStride(), differing, checked,
+                differing == 0 ? "  <-- ALL ROWS IDENTICAL" : ""));
     }
 
     private void ensureFrameMemory(int bytes) throws ErrnoException {
