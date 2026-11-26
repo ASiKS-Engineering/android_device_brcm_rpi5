@@ -371,6 +371,8 @@ public class HailoVisionService extends Service {
         try {
             ensureFrameMemory(w * h * 3);
             YuvConverter.toRgb(image, mFrameBuffer);
+            // The HAL stream only has one buffer, so give it back before the (slow) inference.
+            image.close();
             Detection[] detections;
             final long t0 = System.nanoTime();
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.dup(mFrameMemory.getFileDescriptor())) {
