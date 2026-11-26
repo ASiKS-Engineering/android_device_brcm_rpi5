@@ -77,6 +77,8 @@ public class HailoVisionService extends Service {
     private static final float MIN_SCORE = 0.35f;
     private static final long RETRY_DELAY_MS = 5000;
     private static final long STATS_INTERVAL_MS = 5000;
+    private static final long WATCHDOG_INTERVAL_MS = 2000;
+    private static final long WATCHDOG_TIMEOUT_MS = 6000; // the libcamera HAL occasionally stops returning buffers
 
     private HandlerThread mThread;
     private Handler mHandler;
@@ -93,6 +95,7 @@ public class HailoVisionService extends Service {
     private int mFrameBytes;
 
     private long mLastFrameMs;
+    private volatile long mLastImageMs;
     private long mStatsStartMs;
     private int mStatsFrames;
     private int mStatsErrors;
@@ -306,6 +309,8 @@ public class HailoVisionService extends Service {
                 request.addTarget(mReader.getSurface());
                 session.setRepeatingRequest(request.build(), null, mHandler);
                 mStatsStartMs = System.currentTimeMillis();
+                mLastImageMs = mStatsStartMs;
+                mHandler.postDelayed(mWatchdog, WATCHDOG_INTERVAL_MS);
                 Log.i(TAG, "streaming");
                 final Listener listener = mListener;
                 if (listener != null && mAnalysisSize != null) {
@@ -321,6 +326,20 @@ public class HailoVisionService extends Service {
         public void onConfigureFailed(CameraCaptureSession session) {
             Log.e(TAG, "session configuration failed");
             scheduleRestart();
+        }
+    };
+
+    /** Restarts the camera when no image has arrived for a while. */
+    private final Runnable mWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (mSession == null) return;
+            if (System.currentTimeMillis() - mLastImageMs > WATCHDOG_TIMEOUT_MS) {
+                Log.w(TAG, "no camera frames for " + WATCHDOG_TIMEOUT_MS + " ms, restarting the camera");
+                scheduleRestart();
+                return;
+            }
+            mHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
         }
     };
 
@@ -348,6 +367,7 @@ public class HailoVisionService extends Service {
     private void onImage(ImageReader reader) {
         Image image = reader.acquireLatestImage();
         if (image == null) return;
+        mLastImageMs = System.currentTimeMillis();
         try {
             final long now = System.currentTimeMillis();
             if (now - mLastFrameMs < MIN_FRAME_INTERVAL_MS) return;
