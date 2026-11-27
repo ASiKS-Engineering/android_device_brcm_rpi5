@@ -295,15 +295,13 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
   and HailoVision shows ~18 % NPU load at ~9 fps. Ultralytics weights are AGPL-3.0.
 - yolov8n/yolov11s are COCO models, so they know `stop sign` and `traffic light` but no speed limit signs and no lanes. Those need
   their own models (see below).
-- The libcamera HAL (`external/libcamera`, raspberry-vanilla fork) needs the two patches in `patches/`
-  (`cd external/libcamera && git apply <patch>`):
-  - `external_libcamera-0001-pisp-do-not-start-a-CFE-job-for-the-config-buffer.patch`: without it the camera stops
-    delivering frames after a few seconds up to minutes. The PiSP pipeline created a CFE job for the config buffer when
-    that buffer completed after the image, stats and embedded buffers of its frame, `cfeJobComplete()` then stayed false
-    and no request was ever processed again (found in all 13 observed stalls).
-  - `external_libcamera-0002-hal-free-the-output-release-fence-handle-not-the-input-one.patch`: `freeReleaseFences()`
-    deleted the input fence handle once per output buffer (double free), which made the provider abort with a scudo
-    error after ~17 minutes.
+- `external/libcamera` comes from `ASiKS-Engineering/android_external_libcamera` (branch `android-17.0`, based on
+  raspberry-vanilla's `android-17.0-v0.7.2`; the newer upstream tip is kept as `upstream-android-17.0`). It carries two fixes:
+  - PiSP pipeline: without it the camera stops delivering frames after a few seconds up to minutes. A CFE job was
+    created for the config buffer when that buffer completed after the image, stats and embedded buffers of its frame,
+    `cfeJobComplete()` then stayed false and no request was ever processed again (found in all 13 observed stalls).
+  - HAL: `freeReleaseFences()` deleted the input fence handle once per output buffer (double free), which made the
+    provider abort with a scudo error after ~17 minutes.
 
   HailoVision additionally restarts the camera when no image arrives for 6 s.
 
