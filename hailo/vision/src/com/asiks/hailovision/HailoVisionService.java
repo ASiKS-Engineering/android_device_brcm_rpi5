@@ -28,6 +28,7 @@ import android.os.SharedMemory;
 import android.os.SystemProperties;
 import android.system.ErrnoException;
 import android.util.Log;
+import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 
@@ -73,7 +74,7 @@ public class HailoVisionService extends Service {
     private static final String CHANNEL_ID = "hailovision";
     private static final int TARGET_WIDTH = 640;
     private static final int TARGET_HEIGHT = 480;
-    private static final long MIN_FRAME_INTERVAL_MS = 100; // at most 10 inferences per second
+    private static final long MIN_FRAME_INTERVAL_MS = 25; // the camera delivers 30 fps, so effectively every frame
     private static final float MIN_SCORE = 0.35f;
     private static final long RETRY_DELAY_MS = 5000;
     private static final long STATS_INTERVAL_MS = 5000;
@@ -99,6 +100,14 @@ public class HailoVisionService extends Service {
     private long mStatsStartMs;
     private int mStatsFrames;
     private int mStatsErrors;
+    private final YuvConverter mConverter = new YuvConverter();
+    private int[] mArgb;
+    private int mStatsCameraFrames;
+    private double mStatsConvertMs;
+    private double mStatsDetectMs;
+    private double mStatsBitmapMs;
+    // Test override: adb shell setprop debug.hailovision.interval_ms 0
+    private long mMinFrameIntervalMs = MIN_FRAME_INTERVAL_MS;
     private String mLastSummary = "";
 
     private volatile Listener mListener;
@@ -227,6 +236,7 @@ public class HailoVisionService extends Service {
                 return;
             }
             Log.i(TAG, "using camera " + cameraId + " at " + size);
+            mMinFrameIntervalMs = SystemProperties.getLong("debug.hailovision.interval_ms", MIN_FRAME_INTERVAL_MS);
             mAnalysisSize = size;
             mReader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             mReader.setOnImageAvailableListener(this::onImage, mHandler);
@@ -307,6 +317,8 @@ public class HailoVisionService extends Service {
             try {
                 CaptureRequest.Builder request = mCamera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 request.addTarget(mReader.getSurface());
+                final Range<Integer> fps = chooseFpsRange();
+                if (fps != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps);
                 session.setRepeatingRequest(request.build(), null, mHandler);
                 mStatsStartMs = System.currentTimeMillis();
                 mLastImageMs = mStatsStartMs;
@@ -328,6 +340,35 @@ public class HailoVisionService extends Service {
             scheduleRestart();
         }
     };
+
+    /**
+     * The highest frame rate the camera offers, preferably fixed (lower == upper). With a wide range the auto exposure
+     * stretches the frame time in dim light (15 fps measured indoors), which starves the detector.
+     * Test override: adb shell setprop debug.hailovision.fps 30
+     */
+    private Range<Integer> chooseFpsRange() {
+        try {
+            final CameraCharacteristics c = getSystemService(CameraManager.class).getCameraCharacteristics(mCamera.getId());
+            final Range<Integer>[] ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges == null || ranges.length == 0) return null;
+            final int cap = SystemProperties.getInt("debug.hailovision.fps", Integer.MAX_VALUE);
+            Range<Integer> best = null;
+            StringBuilder all = new StringBuilder();
+            for (Range<Integer> r : ranges) {
+                all.append(r).append(' ');
+                if (r.getUpper() > cap) continue;
+                if (best == null || r.getUpper() > best.getUpper()
+                        || (r.getUpper().equals(best.getUpper()) && r.getLower() > best.getLower())) {
+                    best = r;
+                }
+            }
+            Log.i(TAG, "AE fps ranges: " + all + "-> " + best);
+            return best;
+        } catch (CameraAccessException | IllegalArgumentException e) {
+            Log.w(TAG, "cannot read fps ranges: " + e);
+            return null;
+        }
+    }
 
     /** Restarts the camera when no image has arrived for a while. */
     private final Runnable mWatchdog = new Runnable() {
@@ -368,9 +409,10 @@ public class HailoVisionService extends Service {
         Image image = reader.acquireLatestImage();
         if (image == null) return;
         mLastImageMs = System.currentTimeMillis();
+        mStatsCameraFrames++;
         try {
             final long now = System.currentTimeMillis();
-            if (now - mLastFrameMs < MIN_FRAME_INTERVAL_MS) return;
+            if (now - mLastFrameMs < mMinFrameIntervalMs) return;
             mLastFrameMs = now;
             processFrame(image);
         } finally {
@@ -389,21 +431,31 @@ public class HailoVisionService extends Service {
         final int h = image.getHeight();
         logFrameLayoutOnce(image);
         try {
+            final long tConv = System.nanoTime();
             ensureFrameMemory(w * h * 3);
-            YuvConverter.toRgb(image, mFrameBuffer);
+            final Listener viewer = mListener;
+            if (viewer != null && (mArgb == null || mArgb.length != w * h)) mArgb = new int[w * h];
+            mConverter.toRgb(image, mFrameBuffer, viewer != null ? mArgb : null);
             // The HAL stream only has one buffer, so give it back before the (slow) inference.
             image.close();
             Detection[] detections;
             final long t0 = System.nanoTime();
+            mStatsConvertMs += (t0 - tConv) / 1e6;
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.dup(mFrameMemory.getFileDescriptor())) {
                 detections = detector.detect(fd, w, h, MIN_SCORE);
             }
             final double detectMs = (System.nanoTime() - t0) / 1e6;
+            mStatsDetectMs += detectMs;
             mStatsFrames++;
             publish(detections);
             updateNpuUtilization(detector);
-            final Listener listener = mListener;
-            if (listener != null) listener.onResult(detections, toBitmap(w, h), mFps, detectMs, mNpuPercent);
+            final Listener listener = viewer;
+            if (listener != null) {
+                final long tBmp = System.nanoTime();
+                listener.onResult(detections, Bitmap.createBitmap(mArgb, w, h, Bitmap.Config.ARGB_8888), mFps,
+                        detectMs, mNpuPercent);
+                mStatsBitmapMs += (System.nanoTime() - tBmp) / 1e6;
+            }
         } catch (RemoteException | java.io.IOException | ErrnoException | RuntimeException e) {
             mStatsErrors++;
             Log.w(TAG, "detect failed: " + e);
@@ -429,17 +481,6 @@ public class HailoVisionService extends Service {
         } catch (RemoteException | NumberFormatException e) {
             Log.w(TAG, "cannot read detector status: " + e);
         }
-    }
-
-    /** The RGB frame that was just sent to the detector, as a bitmap for the viewer. */
-    private Bitmap toBitmap(int w, int h) {
-        final int[] pixels = new int[w * h];
-        final ByteBuffer b = mFrameBuffer;
-        int o = 0;
-        for (int i = 0; i < pixels.length; i++, o += 3) {
-            pixels[i] = 0xff000000 | ((b.get(o) & 0xff) << 16) | ((b.get(o + 1) & 0xff) << 8) | (b.get(o + 2) & 0xff);
-        }
-        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
     }
 
     private int mLoggedLayoutW;
@@ -520,10 +561,16 @@ public class HailoVisionService extends Service {
         final long elapsed = now - mStatsStartMs;
         if (elapsed >= 1000) mFps = mStatsFrames * 1000.0f / elapsed;
         if (elapsed < STATS_INTERVAL_MS) return;
-        Log.i(TAG, String.format("%.1f fps, %d errors, last: [%s]", mStatsFrames * 1000.0 / elapsed, mStatsErrors,
-                mLastSummary));
+        final int n = Math.max(1, mStatsFrames);
+        Log.i(TAG, String.format("%.1f fps (camera %.1f fps), %d errors, avg ms: yuv->rgb %.1f detect %.1f bitmap %.1f,"
+                + " last: [%s]", mStatsFrames * 1000.0 / elapsed, mStatsCameraFrames * 1000.0 / elapsed, mStatsErrors,
+                mStatsConvertMs / n, mStatsDetectMs / n, mStatsBitmapMs / n, mLastSummary));
         mStatsStartMs = now;
         mStatsFrames = 0;
+        mStatsCameraFrames = 0;
         mStatsErrors = 0;
+        mStatsConvertMs = 0;
+        mStatsDetectMs = 0;
+        mStatsBitmapMs = 0;
     }
 }
