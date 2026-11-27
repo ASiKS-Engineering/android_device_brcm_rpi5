@@ -304,6 +304,16 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
     provider abort with a scudo error after ~17 minutes.
 
   HailoVision additionally restarts the camera when no image arrives for 6 s.
+- Frame rate: the camera HAL maps the AE target FPS range to `FrameDurationLimits` (libcamera commit "map the AE
+  target FPS range"), HailoVision requests the highest fixed range ([30, 30]) and runs at 30 fps with yolov11s
+  (5 ms YUV->RGB, ~22 ms detector, ~60 % NPU load). Before, the pipeline was limited to 9 fps by a 77 ms Java YUV
+  conversion and to 15 fps by the auto exposure in dim light. The stats log line (every 5 s, tag `HailoVision`) shows
+  camera fps and the time of each stage. Test overrides: `setprop debug.hailovision.size 1280x720`,
+  `debug.hailovision.interval_ms`, `debug.hailovision.fps`.
+- Resolution: 640x480 is the right size for the 640x640 model input. A larger frame is downscaled again by the detector
+  (1280x720 becomes 640x360, i.e. fewer pixels than the 640x480 stream), costs more conversion time (12 ms at 1280x720,
+  25 ms at 1920x1080, 19 fps at 1920x1080) and up to 2.9 GB of camera buffers. More resolution only helps with a region
+  of interest cropped from the full-resolution frame (e.g. for distant signs) or a model compiled for a larger input.
 
 ## Practical recommendation
 
