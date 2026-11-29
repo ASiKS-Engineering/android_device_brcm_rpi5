@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.asiks.hailovision">
 
+    <!-- Receivers of ACTION_SPEED_LIMIT require this from the sender, so only this app can report signs. -->
+    <permission
+        android:name="com.asiks.hailovision.permission.SEND_SPEED_LIMIT"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="com.asiks.hailovision.permission.SEND_SPEED_LIMIT" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />

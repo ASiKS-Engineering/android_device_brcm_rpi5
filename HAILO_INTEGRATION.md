@@ -295,6 +295,19 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
   and HailoVision shows ~18 % NPU load at ~9 fps. Ultralytics weights are AGPL-3.0.
 - yolov8n/yolov11s are COCO models, so they know `stop sign` and `traffic light` but no speed limit signs and no lanes. Those need
   their own models (see below).
+- Class names of a custom model come from `<model>.labels` next to the HEF (UTF-8, one name per line, line = class id;
+  written and deployed by `hailo_traffic_sign_trainer`). Without that file an 80 class model gets the COCO names, any other
+  model `class_<id>`.
+- Speed limit signs (SLI): `SpeedLimitFilter` in HailoVision matches labels by name (`Tempo 50` -> 50; `Ende Tempo 30`,
+  `Ende Tempo 80`, `Ende aller Streckenverbote` -> 0 = end; MTSD names work too). A sign is confirmed when it is seen in 3 of
+  6 frames with score >= 0.6 and a box height >= 3 % of the frame, then broadcast once and repeated every 2 s while visible:
+  `com.asiks.hailovision.action.SPEED_LIMIT`, extras `speed` (int km/h, 0 = end), `score`, `label`, `timestamp`; logcat tag
+  `HailoVision` ("speed limit ..."). Receivers require the sender permission
+  `com.asiks.hailovision.permission.SEND_SPEED_LIMIT` (signature, held by HailoVision only).
+- CamperNavigator shows the camera value instead of the map value (`max_speed`) and marks it with a camera icon. It stays valid
+  until an end sign or another limit sign, a street change, a change of the map limit (both ignored for 150 m after the sign) or
+  2 km without a repeat. Simulate a sign without a model (root bypasses the sender permission):
+  `adb root; adb shell am broadcast -a com.asiks.hailovision.action.SPEED_LIMIT --ei speed 50` (`--ei speed 0` = end).
 - `external/libcamera` comes from `ASiKS-Engineering/android_external_libcamera` (branch `android-17.0`, based on
   raspberry-vanilla's `android-17.0-v0.7.2`; the newer upstream tip is kept as `upstream-android-17.0`). It carries two fixes:
   - PiSP pipeline: without it the camera stops delivering frames after a few seconds up to minutes. A CFE job was

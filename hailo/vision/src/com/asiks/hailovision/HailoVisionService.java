@@ -52,6 +52,13 @@ import vendor.asiks.hailo.IHailoDetector;
 public class HailoVisionService extends Service {
     static final String TAG = "HailoVision";
     public static final String ACTION_DETECTIONS = "com.asiks.hailovision.action.DETECTIONS";
+    /**
+     * A confirmed speed limit sign (see {@link SpeedLimitFilter}). Extras: "speed" (int, km/h, 0 = end of
+     * limit), "score" (float), "label" (String), "timestamp" (long, ms). Only senders holding
+     * {@link #PERMISSION_SEND_SPEED_LIMIT} reach receivers that require it, so other apps cannot fake signs.
+     */
+    public static final String ACTION_SPEED_LIMIT = "com.asiks.hailovision.action.SPEED_LIMIT";
+    public static final String PERMISSION_SEND_SPEED_LIMIT = "com.asiks.hailovision.permission.SEND_SPEED_LIMIT";
 
     /** Receives every result on the pipeline thread (not the main thread). */
     public interface Listener {
@@ -103,6 +110,7 @@ public class HailoVisionService extends Service {
     private final YuvConverter mConverter = new YuvConverter();
     private int[] mArgb;
     private int mStatsCameraFrames;
+    private final SpeedLimitFilter mSpeedLimitFilter = new SpeedLimitFilter();
     private double mStatsConvertMs;
     private double mStatsDetectMs;
     private double mStatsBitmapMs;
@@ -554,6 +562,18 @@ public class HailoVisionService extends Service {
         intent.putExtra("scores", scores);
         intent.putExtra("boxes", boxes); // left, top, right, bottom per detection, normalized
         sendBroadcast(intent);
+
+        final long now = System.currentTimeMillis();
+        final SpeedLimitFilter.Result sign = mSpeedLimitFilter.onFrame(detections, now);
+        if (sign != null) {
+            Log.i(TAG, String.format("speed limit %d (%s, %.2f)", sign.speed, sign.label, sign.score));
+            Intent sli = new Intent(ACTION_SPEED_LIMIT);
+            sli.putExtra("timestamp", now);
+            sli.putExtra("speed", sign.speed);
+            sli.putExtra("score", sign.score);
+            sli.putExtra("label", sign.label);
+            sendBroadcast(sli);
+        }
     }
 
     private void logStats() {

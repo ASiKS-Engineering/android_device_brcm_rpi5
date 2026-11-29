@@ -190,8 +190,36 @@ class Runtime {
         numClasses_ = static_cast<int>(oi.nms_shape.number_of_classes);
         outBuf_.assign(outSize_, 0);
         inBuf_.assign(inSize_, 0);
+        loadLabels(cfg.modelPath);
         LOGI("model ready: input %dx%d, %d classes, output %zu bytes", inW_, inH_, numClasses_, outSize_);
         return "";
+    }
+
+    // Class names of a custom model: "<model>.labels" next to the HEF, UTF-8, one name per line, line = class id
+    // (written by the traffic sign trainer). Without it an 80 class model gets the COCO names.
+    void loadLabels(const std::string& modelPath) {
+        labels_.clear();
+        std::string path = modelPath;
+        const size_t dot = path.rfind('.');
+        const size_t slash = path.rfind('/');
+        if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) path.resize(dot);
+        path += ".labels";
+        std::ifstream in(path);
+        for (std::string line; std::getline(in, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            labels_.push_back(line);
+        }
+        while (!labels_.empty() && labels_.back().empty()) labels_.pop_back();
+        if (!labels_.empty()) {
+            if (static_cast<int>(labels_.size()) != numClasses_) {
+                LOGE("%s has %zu names, model has %d classes", path.c_str(), labels_.size(), numClasses_);
+            }
+            LOGI("labels: %s (%zu)", path.c_str(), labels_.size());
+        } else if (numClasses_ == 80) {
+            labels_.assign(std::begin(kCocoLabels), std::end(kCocoLabels));
+        } else {
+            LOGE("no labels for %d classes (%s missing)", numClasses_, path.c_str());
+        }
     }
 
     void shutdown() {
@@ -254,7 +282,7 @@ class Runtime {
                 };
                 Detection d;
                 d.classId = c;
-                d.label = c < 80 && numClasses_ == 80 ? kCocoLabels[c] : "";
+                d.label = c < static_cast<int>(labels_.size()) ? labels_[c] : "class_" + std::to_string(c);
                 d.score = score;
                 d.top = toSource(p[0], inH_, padY, h);
                 d.left = toSource(p[1], inW_, padX, w);
@@ -283,6 +311,7 @@ class Runtime {
     double lastInferMs_ = 0;
     int inW_ = 0, inH_ = 0, numClasses_ = 0;
     std::vector<uint8_t> inBuf_, outBuf_;
+    std::vector<std::string> labels_;
 };
 
 class HailoDetector : public aidl::vendor::asiks::hailo::BnHailoDetector {
