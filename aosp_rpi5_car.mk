@@ -126,6 +126,10 @@ PRODUCT_PACKAGES += \
     OpenRearViewCamera \
     privapp-permissions-com.example.openrearviewcamera.xml
 
+# Sound settings (equalizer, tone, balance, volumes; global effect on the output mix)
+PRODUCT_PACKAGES += \
+    CarSoundSettings
+
 # Vehicle
 PRODUCT_PACKAGES += \
     android.hardware.automotive.vehicle@V4-default-service
