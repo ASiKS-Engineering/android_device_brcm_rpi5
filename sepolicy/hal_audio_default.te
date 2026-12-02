@@ -1,5 +1,5 @@
 get_prop(hal_audio_default, vendor_audio_config_prop)
 
-# CarSoundSettings: DAC channel count (persist.audio.asiks.*), fader and living area
-# level (sys.audio.asiks.*). Platform audio_prop, set by the app, read by the audio HAL.
-get_prop(hal_audio_default, audio_prop)
+# CarSoundSettings: DAC channel count, fader and living area level
+# (persist.vendor.audio.asiks.*, vendor.audio.asiks.*), set by the app.
+get_prop(hal_audio_default, vendor_audio_zone_prop)

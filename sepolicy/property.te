@@ -1,4 +1,6 @@
 vendor_internal_prop(vendor_audio_config_prop)
+# Speaker zones of the DAC8x, set by CarSoundSettings (platform_app), read by the audio HAL.
+vendor_public_prop(vendor_audio_zone_prop)
 vendor_internal_prop(vendor_ffmpeg_config_prop)
 vendor_internal_prop(vendor_hailo_config_prop)
 vendor_internal_prop(vendor_hdmi_config_prop)

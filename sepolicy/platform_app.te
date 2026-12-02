@@ -1,4 +1,5 @@
 gpu_access(platform_app)
 
-# CarSoundSettings sets persist.audio.asiks.* / sys.audio.asiks.* for the audio HAL.
-set_prop(platform_app, audio_prop)
+# CarSoundSettings sets the speaker zone properties read by the audio HAL. A vendor_public
+# property is the one vendor type that coredomain may set.
+set_prop(platform_app, vendor_audio_zone_prop)
