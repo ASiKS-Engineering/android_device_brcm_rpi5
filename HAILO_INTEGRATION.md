@@ -298,6 +298,12 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
 - Class names of a custom model come from `<model>.labels` next to the HEF (UTF-8, one name per line, line = class id;
   written and deployed by `hailo_traffic_sign_trainer`). Without that file an 80 class model gets the COCO names, any other
   model `class_<id>`.
+- Several models: `extra_models=a.hef,b.hef` in `hailo_service.conf` runs further HEFs on every frame next to
+  `model_path` (e.g. the traffic sign model next to COCO yolov11s). They share the Hailo-8 through the HailoRT model
+  scheduler (round robin); `detect()` returns the detections of all models, the class ids of each further model are
+  offset by the class count of the models before it (COCO 0..79, then 80..). An extra model that is missing or does not
+  load is logged and left out. NPU load and detector time add up per model (yolov11s alone ~60 % at 30 fps), so the
+  frame rate drops with a second model of similar size.
 - Speed limit signs (SLI): `SpeedLimitFilter` in HailoVision matches labels by name (`Tempo 50` -> 50; `Ende Tempo 30`,
   `Ende Tempo 80`, `Ende aller Streckenverbote` -> 0 = end; MTSD names work too). A sign is confirmed when it is seen in 3 of
   6 frames with score >= 0.6 and a box height >= 3 % of the frame, then broadcast once and repeated every 2 s while visible:
