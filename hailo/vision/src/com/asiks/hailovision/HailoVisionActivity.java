@@ -9,11 +9,16 @@ import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.SurfaceTexture;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -39,6 +44,13 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
     private int mStreamH;
     private long mLastResultMs;
     private boolean mBound;
+
+    // Preview prototype (debug.hailovision.preview texture|surface): the camera's second stream is shown full
+    // size, the analysis frame as a small picture in picture for comparison.
+    private View mPreviewView;
+    private Surface mTextureSurface;
+    private int mPreviewW;
+    private int mPreviewH;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,6 +103,7 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
     protected void onStop() {
         mMain.removeCallbacks(mStaleCheck);
         if (mService != null) mService.setListener(null);
+        removePreview();
         if (mBound) {
             unbindService(mConnection);
             mBound = false;
@@ -135,9 +148,90 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
             if (mStreamW != width || mStreamH != height) {
                 mStreamW = width;
                 mStreamH = height;
-                mContainer.setAspect(width, height);
+                if (mPreviewView == null) mContainer.setAspect(width, height);
             }
         });
+    }
+
+    @Override
+    public void onPreviewRequested(String mode, int width, int height) {
+        runOnUiThread(() -> {
+            if (mPreviewView != null && mPreviewW == width && mPreviewH == height) return;
+            removePreview();
+            mPreviewW = width;
+            mPreviewH = height;
+            if (HailoVisionService.PREVIEW_SURFACE.equals(mode)) {
+                final SurfaceView view = new SurfaceView(this);
+                view.getHolder().setFixedSize(width, height);
+                view.getHolder().addCallback(new SurfaceHolder.Callback() {
+                    @Override
+                    public void surfaceCreated(SurfaceHolder holder) {
+                        if (mService != null) mService.setPreviewSurface(holder.getSurface());
+                    }
+
+                    @Override
+                    public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {}
+
+                    @Override
+                    public void surfaceDestroyed(SurfaceHolder holder) {
+                        if (mService != null) mService.setPreviewSurface(null);
+                    }
+                });
+                mPreviewView = view;
+            } else {
+                final TextureView view = new TextureView(this);
+                view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                    @Override
+                    public void onSurfaceTextureAvailable(SurfaceTexture texture, int w, int h) {
+                        texture.setDefaultBufferSize(mPreviewW, mPreviewH);
+                        mTextureSurface = new Surface(texture);
+                        if (mService != null) mService.setPreviewSurface(mTextureSurface);
+                    }
+
+                    @Override
+                    public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                        releaseTextureSurface();
+                        return true;
+                    }
+
+                    @Override
+                    public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int w, int h) {}
+
+                    @Override
+                    public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+                });
+                mPreviewView = view;
+            }
+            mContainer.addView(mPreviewView, 0, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            mContainer.setAspect(width, height);
+            // Analysis frame as picture in picture (bottom right, a quarter of the width).
+            final FrameLayout.LayoutParams pip = new FrameLayout.LayoutParams(
+                    mContainer.getWidth() > 0 ? mContainer.getWidth() / 4 : 256,
+                    mContainer.getHeight() > 0 ? mContainer.getHeight() / 4 : 150,
+                    Gravity.BOTTOM | Gravity.END);
+            mImage.setLayoutParams(pip);
+            mImage.bringToFront();
+        });
+    }
+
+    private void releaseTextureSurface() {
+        if (mService != null) mService.setPreviewSurface(null);
+        if (mTextureSurface != null) {
+            mTextureSurface.release();
+            mTextureSurface = null;
+        }
+    }
+
+    private void removePreview() {
+        if (mPreviewView == null) return;
+        if (mPreviewView instanceof TextureView) releaseTextureSurface();
+        else if (mService != null) mService.setPreviewSurface(null);
+        mContainer.removeView(mPreviewView);
+        mPreviewView = null;
+        mImage.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (mStreamW > 0) mContainer.setAspect(mStreamW, mStreamH);
     }
 
     @Override
@@ -149,7 +243,7 @@ public class HailoVisionActivity extends Activity implements HailoVisionService.
             if (mStreamW != frame.getWidth() || mStreamH != frame.getHeight()) {
                 mStreamW = frame.getWidth();
                 mStreamH = frame.getHeight();
-                mContainer.setAspect(mStreamW, mStreamH);
+                if (mPreviewView == null) mContainer.setAspect(mStreamW, mStreamH);
             }
             mImage.setImageBitmap(frame);
             mOverlay.setNpu(npuPercent);

@@ -67,7 +67,28 @@ public class HailoVisionService extends Service {
 
         /** {@code frame} is the exact image that was sent to the detector; npuPercent is the Hailo-8 load. */
         void onResult(Detection[] detections, Bitmap frame, float fps, double detectMs, float npuPercent);
+
+        /**
+         * A second camera stream for display is requested ({@link #PREVIEW_TEXTURE} or {@link #PREVIEW_SURFACE}):
+         * the viewer should create a surface of this size and pass it to {@link #setPreviewSurface}.
+         */
+        default void onPreviewRequested(String mode, int width, int height) {}
     }
+
+    /*
+     * Prototype for sharing the camera with a display stream (AR navigation). Selected with
+     * adb shell setprop debug.hailovision.preview <off|yuv|texture|surface> (and restart the service):
+     *   yuv     - second YUV_420_888 ImageReader, only checked and counted (tests the HAL with two streams)
+     *   texture - second PRIVATE stream into a TextureView of the viewer (GPU import)
+     *   surface - second PRIVATE stream into a SurfaceView of the viewer (composer path)
+     * The size comes from debug.hailovision.preview_size (default 1280x720). It must differ from the analysis
+     * size, otherwise the HAL derives the stream by a software copy instead of a second ISP output.
+     */
+    static final String PREVIEW_OFF = "off";
+    static final String PREVIEW_YUV = "yuv";
+    static final String PREVIEW_TEXTURE = "texture";
+    static final String PREVIEW_SURFACE = "surface";
+    private static final String DEFAULT_PREVIEW_SIZE = "1280x720";
 
     public class LocalBinder extends Binder {
         public HailoVisionService getService() {
@@ -87,16 +108,33 @@ public class HailoVisionService extends Service {
     private static final long STATS_INTERVAL_MS = 5000;
     private static final long WATCHDOG_INTERVAL_MS = 2000;
     private static final long WATCHDOG_TIMEOUT_MS = 6000; // the libcamera HAL occasionally stops returning buffers
+    private static final long DETECT_TIMEOUT_MS = 5000; // a detect() call normally takes ~50 ms
 
+    /*
+     * Threads: the pipeline thread (mHandler) owns the camera, the frame conversion, the watchdog and all state.
+     * The blocking binder calls to the detector (detect, waiting for the service) run on a separate detect
+     * thread, so a hanging detector cannot stall the camera or the watchdog. Only one detect() call is in flight;
+     * camera frames that arrive meanwhile are dropped.
+     */
     private HandlerThread mThread;
     private Handler mHandler;
+    private HandlerThread mDetectThread;
+    private Handler mDetectHandler;
     private boolean mStarted;
     private boolean mForeground;
 
     private CameraDevice mCamera;
     private CameraCaptureSession mSession;
     private ImageReader mReader;
+    private Image mPendingImage; // newest frame that arrived while detect() was running
+    private int mCameraGeneration; // invalidates callbacks of a camera that was closed meanwhile
     private IHailoDetector mDetector;
+    private boolean mDetectorRequested; // waiting for the detector service on the detect thread
+    private boolean mDetectBusy;
+    private long mDetectStartMs;
+    private int mDetectGeneration; // invalidates the result of an abandoned detect() call
+    private static final int MAX_ABANDONED_CALLS = 2;
+    private final List<HandlerThread> mAbandonedThreads = new ArrayList<>(); // still blocked in a binder call
 
     private SharedMemory mFrameMemory;
     private ByteBuffer mFrameBuffer;
@@ -124,7 +162,16 @@ public class HailoVisionService extends Service {
     private float mNpuPercent;
     private long mLastStatusMs;
 
-    /** Registers the viewer. Replays the stream size if the camera is already running. */
+    private String mPreviewMode = PREVIEW_OFF;
+    private Size mPreviewSize;
+    private ImageReader mPreviewReader; // PREVIEW_YUV
+    private Surface mPreviewSurface; // PREVIEW_TEXTURE / PREVIEW_SURFACE, owned by the viewer
+    private boolean mPreviewFailed; // the session with the preview stream could not be configured
+    private int mStatsPreviewFrames;
+    private final LayoutLog mAnalysisLayout = new LayoutLog("analysis");
+    private final LayoutLog mPreviewLayout = new LayoutLog("preview");
+
+    /** Registers the viewer. Replays the stream size and a pending preview request. */
     public void setListener(Listener listener) {
         mListener = listener;
         if (listener != null && mHandler != null) {
@@ -132,7 +179,40 @@ public class HailoVisionService extends Service {
                 if (mAnalysisSize != null && mSession != null) {
                     listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
                 }
+                requestPreviewSurface();
             });
+        }
+    }
+
+    /**
+     * Adds (or with null removes) the viewer's preview surface to the camera session. With null it returns once
+     * the session no longer uses the surface, so the caller may release it afterwards.
+     */
+    public void setPreviewSurface(Surface surface) {
+        if (mHandler == null) return;
+        final CountDownLatch done = new CountDownLatch(1);
+        mHandler.post(() -> {
+            if (mPreviewSurface != surface) {
+                mPreviewSurface = surface;
+                mPreviewFailed = false;
+                if (mCamera != null && mReader != null) recreateSession();
+            }
+            done.countDown();
+        });
+        if (surface == null) {
+            try {
+                done.await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void requestPreviewSurface() {
+        final Listener listener = mListener;
+        if (listener == null || mPreviewSize == null || mPreviewFailed) return;
+        if (PREVIEW_TEXTURE.equals(mPreviewMode) || PREVIEW_SURFACE.equals(mPreviewMode)) {
+            listener.onPreviewRequested(mPreviewMode, mPreviewSize.getWidth(), mPreviewSize.getHeight());
         }
     }
 
@@ -173,7 +253,11 @@ public class HailoVisionService extends Service {
             mThread = new HandlerThread("hailovision");
             mThread.start();
             mHandler = new Handler(mThread.getLooper());
-            mHandler.post(this::connect);
+            startDetectThread();
+            mHandler.post(() -> {
+                requestDetector();
+                openCamera();
+            });
         }
         return START_STICKY;
     }
@@ -190,36 +274,88 @@ public class HailoVisionService extends Service {
             mHandler.post(this::closeCamera);
             mThread.quitSafely();
         }
+        if (mDetectThread != null) mDetectThread.quit();
         super.onDestroy();
     }
 
-    /** Waits for the detector service, then opens the camera. Runs on the pipeline thread. */
-    private void connect() {
-        if (mDetector == null) {
-            Log.i(TAG, "waiting for " + DETECTOR_NAME);
-            IBinder binder = ServiceManager.waitForDeclaredService(DETECTOR_NAME);
-            if (binder == null) {
-                mHandler.postDelayed(this::connect, RETRY_DELAY_MS);
-                return;
+    private void startDetectThread() {
+        mDetectThread = new HandlerThread("hailovision-detect");
+        mDetectThread.start();
+        mDetectHandler = new Handler(mDetectThread.getLooper());
+    }
+
+    /**
+     * Looks up the detector service on the detect thread (waitForDeclaredService blocks until it is registered)
+     * and hands it to the pipeline thread. At most one lookup runs at a time. Pipeline thread.
+     */
+    private void requestDetector() {
+        if (mDetector != null || mDetectorRequested) return;
+        mDetectorRequested = true;
+        final Handler detectHandler = mDetectHandler;
+        detectHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                Log.i(TAG, "waiting for " + DETECTOR_NAME);
+                final IBinder binder = ServiceManager.waitForDeclaredService(DETECTOR_NAME);
+                IHailoDetector detector = null;
+                if (binder != null) {
+                    detector = IHailoDetector.Stub.asInterface(binder);
+                    try {
+                        Log.i(TAG, "detector status: " + detector.getStatus());
+                    } catch (RemoteException e) {
+                        Log.w(TAG, "detector not reachable: " + e);
+                        detector = null;
+                    }
+                }
+                if (detector == null) {
+                    detectHandler.postDelayed(this, RETRY_DELAY_MS);
+                    return;
+                }
+                final IHailoDetector found = detector;
+                mHandler.post(() -> onDetectorFound(found));
             }
-            mDetector = IHailoDetector.Stub.asInterface(binder);
-            try {
-                binder.linkToDeath(() -> {
-                    Log.w(TAG, "detector service died");
-                    mHandler.post(() -> mDetector = null);
-                }, 0);
-                Log.i(TAG, "detector status: " + mDetector.getStatus());
-            } catch (RemoteException e) {
-                Log.w(TAG, "detector not reachable", e);
+        });
+    }
+
+    private void onDetectorFound(IHailoDetector detector) {
+        mDetectorRequested = false;
+        try {
+            detector.asBinder().linkToDeath(() -> mHandler.post(() -> {
+                if (mDetector != detector) return;
+                Log.w(TAG, "detector service died");
                 mDetector = null;
-                mHandler.postDelayed(this::connect, RETRY_DELAY_MS);
-                return;
-            }
+                requestDetector();
+            }), 0);
+        } catch (RemoteException e) {
+            Log.w(TAG, "detector died right away");
+            requestDetector();
+            return;
         }
-        openCamera();
+        mDetector = detector;
+    }
+
+    /**
+     * A detect() call did not return within DETECT_TIMEOUT_MS. Binder calls cannot be cancelled, so the detect
+     * thread is abandoned (it ends once the call returns) and a fresh one takes over; the detector is looked up
+     * again. The frame memory is replaced as the stuck call may still read it. Pipeline thread.
+     */
+    private void abandonDetectCall(long ms) {
+        Log.w(TAG, "detector did not answer for " + ms + " ms, abandoning the call and reconnecting");
+        mDetectGeneration++;
+        mDetectBusy = false;
+        mStatsErrors++;
+        mDetectThread.quitSafely();
+        mAbandonedThreads.add(mDetectThread);
+        startDetectThread();
+        releaseFrameMemory();
+        mDetector = null;
+        mDetectorRequested = false;
+        requestDetector();
     }
 
     private void openCamera() {
+        if (mCamera != null || mReader != null) closeCamera(); // never two readers or camera clients at once
+        final int generation = ++mCameraGeneration;
         CameraManager manager = getSystemService(CameraManager.class);
         try {
             String cameraId = null;
@@ -240,7 +376,7 @@ public class HailoVisionService extends Service {
             }
             if (cameraId == null) {
                 Log.w(TAG, "no CSI camera found, retrying");
-                mHandler.postDelayed(this::openCamera, RETRY_DELAY_MS);
+                mHandler.postDelayed(mOpenCamera, RETRY_DELAY_MS);
                 return;
             }
             Log.i(TAG, "using camera " + cameraId + " at " + size);
@@ -248,11 +384,74 @@ public class HailoVisionService extends Service {
             mAnalysisSize = size;
             mReader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             mReader.setOnImageAvailableListener(this::onImage, mHandler);
-            manager.openCamera(cameraId, mStateCallback, mHandler);
+            setUpPreview(manager.getCameraCharacteristics(cameraId)
+                    .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP));
+            manager.openCamera(cameraId, stateCallback(generation), mHandler);
         } catch (CameraAccessException | SecurityException e) {
             Log.e(TAG, "cannot open camera", e);
             scheduleRestart();
         }
+    }
+
+    /** Reads the preview prototype properties and picks the preview size (see PREVIEW_*). */
+    private void setUpPreview(StreamConfigurationMap map) {
+        mPreviewSize = null;
+        mPreviewFailed = false;
+        if (mPreviewReader != null) {
+            mPreviewReader.close();
+            mPreviewReader = null;
+        }
+        mPreviewMode = SystemProperties.get("debug.hailovision.preview", PREVIEW_OFF);
+        if (PREVIEW_OFF.equals(mPreviewMode) || map == null) return;
+        if (!PREVIEW_YUV.equals(mPreviewMode) && !PREVIEW_TEXTURE.equals(mPreviewMode)
+                && !PREVIEW_SURFACE.equals(mPreviewMode)) {
+            Log.w(TAG, "unknown debug.hailovision.preview '" + mPreviewMode + "', preview off");
+            mPreviewMode = PREVIEW_OFF;
+            return;
+        }
+        final Size[] sizes = PREVIEW_YUV.equals(mPreviewMode)
+                ? map.getOutputSizes(ImageFormat.YUV_420_888)
+                : map.getOutputSizes(android.graphics.SurfaceTexture.class);
+        final String wanted = SystemProperties.get("debug.hailovision.preview_size", DEFAULT_PREVIEW_SIZE);
+        StringBuilder all = new StringBuilder();
+        if (sizes != null) {
+            for (Size s : sizes) {
+                all.append(s).append(' ');
+                if (wanted.equals(s.getWidth() + "x" + s.getHeight())) mPreviewSize = s;
+            }
+        }
+        Log.i(TAG, "preview " + mPreviewMode + " sizes: " + all);
+        if (mPreviewSize == null) {
+            Log.w(TAG, "preview size " + wanted + " not offered, preview off");
+            mPreviewMode = PREVIEW_OFF;
+            return;
+        }
+        if (mPreviewSize.equals(mAnalysisSize)) {
+            Log.w(TAG, "preview size equals the analysis size: the HAL will copy the analysis stream in software");
+        }
+        Log.i(TAG, "preview " + mPreviewMode + " at " + mPreviewSize);
+        if (PREVIEW_YUV.equals(mPreviewMode)) {
+            mPreviewReader = ImageReader.newInstance(mPreviewSize.getWidth(), mPreviewSize.getHeight(),
+                    ImageFormat.YUV_420_888, 2);
+            mPreviewReader.setOnImageAvailableListener(this::onPreviewImage, mHandler);
+        }
+    }
+
+    /** The preview surface of the current mode, or null if the session runs without preview. */
+    private Surface previewTarget() {
+        if (mPreviewFailed) return null;
+        if (mPreviewReader != null) return mPreviewReader.getSurface();
+        if (mPreviewSurface != null && mPreviewSurface.isValid()) return mPreviewSurface;
+        return null;
+    }
+
+    private void recreateSession() {
+        mHandler.removeCallbacks(mWatchdog);
+        if (mSession != null) {
+            mSession.close();
+            mSession = null;
+        }
+        createSession();
     }
 
     /** Smallest size that is at least TARGET_WIDTH x TARGET_HEIGHT, otherwise the largest one. */
@@ -286,30 +485,47 @@ public class HailoVisionService extends Service {
         return best;
     }
 
-    private final CameraDevice.StateCallback mStateCallback = new CameraDevice.StateCallback() {
-        @Override
-        public void onOpened(CameraDevice camera) {
-            mCamera = camera;
-            createSession();
-        }
+    /** Callbacks for one openCamera() call; ignored (and the device closed) once a newer call or close followed. */
+    private CameraDevice.StateCallback stateCallback(int generation) {
+        return new CameraDevice.StateCallback() {
+            @Override
+            public void onOpened(CameraDevice camera) {
+                if (generation != mCameraGeneration) {
+                    camera.close();
+                    return;
+                }
+                mCamera = camera;
+                createSession();
+            }
 
-        @Override
-        public void onDisconnected(CameraDevice camera) {
-            Log.w(TAG, "camera disconnected");
-            scheduleRestart();
-        }
+            @Override
+            public void onDisconnected(CameraDevice camera) {
+                if (generation != mCameraGeneration) {
+                    camera.close();
+                    return;
+                }
+                Log.w(TAG, "camera disconnected");
+                scheduleRestart();
+            }
 
-        @Override
-        public void onError(CameraDevice camera, int error) {
-            Log.e(TAG, "camera error " + error);
-            scheduleRestart();
-        }
-    };
+            @Override
+            public void onError(CameraDevice camera, int error) {
+                if (generation != mCameraGeneration) {
+                    camera.close();
+                    return;
+                }
+                Log.e(TAG, "camera error " + error);
+                scheduleRestart();
+            }
+        };
+    }
 
     /** Creates the capture session for the analysis reader and, when set, the preview surface. */
     private void createSession() {
         final List<Surface> surfaces = new ArrayList<>();
         surfaces.add(mReader.getSurface());
+        final Surface preview = previewTarget();
+        if (preview != null) surfaces.add(preview);
         try {
             mCamera.createCaptureSession(surfaces, mSessionCallback, mHandler);
         } catch (CameraAccessException | IllegalStateException e) {
@@ -321,21 +537,28 @@ public class HailoVisionService extends Service {
     private final CameraCaptureSession.StateCallback mSessionCallback = new CameraCaptureSession.StateCallback() {
         @Override
         public void onConfigured(CameraCaptureSession session) {
+            if (mCamera == null || session.getDevice() != mCamera) {
+                session.close(); // the camera was closed or reopened meanwhile
+                return;
+            }
             mSession = session;
             try {
                 CaptureRequest.Builder request = mCamera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 request.addTarget(mReader.getSurface());
+                final Surface preview = previewTarget();
+                if (preview != null) request.addTarget(preview);
                 final Range<Integer> fps = chooseFpsRange();
                 if (fps != null) request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps);
                 session.setRepeatingRequest(request.build(), null, mHandler);
                 mStatsStartMs = System.currentTimeMillis();
                 mLastImageMs = mStatsStartMs;
                 mHandler.postDelayed(mWatchdog, WATCHDOG_INTERVAL_MS);
-                Log.i(TAG, "streaming");
+                Log.i(TAG, "streaming" + (preview != null ? " with preview " + mPreviewMode + " " + mPreviewSize : ""));
                 final Listener listener = mListener;
                 if (listener != null && mAnalysisSize != null) {
                     listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
                 }
+                if (preview == null) requestPreviewSurface();
             } catch (CameraAccessException | IllegalStateException e) {
                 Log.e(TAG, "setRepeatingRequest failed", e);
                 scheduleRestart();
@@ -344,6 +567,15 @@ public class HailoVisionService extends Service {
 
         @Override
         public void onConfigureFailed(CameraCaptureSession session) {
+            if (mCamera == null || session.getDevice() != mCamera) return;
+            if (previewTarget() != null) {
+                // Keep the detector running: retry with the analysis stream only.
+                Log.e(TAG, "session configuration with preview " + mPreviewMode + " " + mPreviewSize
+                        + " failed, continuing without preview");
+                mPreviewFailed = true;
+                mHandler.post(HailoVisionService.this::recreateSession);
+                return;
+            }
             Log.e(TAG, "session configuration failed");
             scheduleRestart();
         }
@@ -378,12 +610,19 @@ public class HailoVisionService extends Service {
         }
     }
 
-    /** Restarts the camera when no image has arrived for a while. */
+    /**
+     * Restarts the camera when no image has arrived for a while, and gives up a detect() call that does not
+     * return (hanging detector service).
+     */
     private final Runnable mWatchdog = new Runnable() {
         @Override
         public void run() {
             if (mSession == null) return;
-            if (System.currentTimeMillis() - mLastImageMs > WATCHDOG_TIMEOUT_MS) {
+            final long now = System.currentTimeMillis();
+            if (mDetectBusy && now - mDetectStartMs > DETECT_TIMEOUT_MS) {
+                abandonDetectCall(now - mDetectStartMs);
+            }
+            if (now - mLastImageMs > WATCHDOG_TIMEOUT_MS) {
                 Log.w(TAG, "no camera frames for " + WATCHDOG_TIMEOUT_MS + " ms, restarting the camera");
                 scheduleRestart();
                 return;
@@ -392,13 +631,22 @@ public class HailoVisionService extends Service {
         }
     };
 
+    private final Runnable mOpenCamera = this::openCamera;
+
     private void scheduleRestart() {
-        mHandler.removeCallbacksAndMessages(null);
+        // Only the camera's own callbacks: a pending detect result must still arrive (it clears mDetectBusy).
+        mHandler.removeCallbacks(mWatchdog);
+        mHandler.removeCallbacks(mOpenCamera);
         closeCamera();
-        mHandler.postDelayed(this::connect, RETRY_DELAY_MS);
+        mHandler.postDelayed(mOpenCamera, RETRY_DELAY_MS);
     }
 
     private void closeCamera() {
+        mCameraGeneration++; // a pending openCamera() result is closed again when it arrives
+        if (mPendingImage != null) {
+            mPendingImage.close();
+            mPendingImage = null;
+        }
         if (mSession != null) {
             mSession.close();
             mSession = null;
@@ -411,6 +659,22 @@ public class HailoVisionService extends Service {
             mReader.close();
             mReader = null;
         }
+        if (mPreviewReader != null) {
+            mPreviewReader.close();
+            mPreviewReader = null;
+        }
+    }
+
+    /** PREVIEW_YUV: checks the layout of the first frames and counts the frame rate of the second stream. */
+    private void onPreviewImage(ImageReader reader) {
+        Image image = reader.acquireLatestImage();
+        if (image == null) return;
+        try {
+            mStatsPreviewFrames++;
+            mPreviewLayout.log(image);
+        } finally {
+            image.close();
+        }
     }
 
     private void onImage(ImageReader reader) {
@@ -418,123 +682,199 @@ public class HailoVisionService extends Service {
         if (image == null) return;
         mLastImageMs = System.currentTimeMillis();
         mStatsCameraFrames++;
-        try {
-            final long now = System.currentTimeMillis();
-            if (now - mLastFrameMs < mMinFrameIntervalMs) return;
-            mLastFrameMs = now;
-            processFrame(image);
-        } finally {
+        final long now = System.currentTimeMillis();
+        if (now - mLastFrameMs < mMinFrameIntervalMs) {
             image.close();
+        } else if (mDetectBusy && mDetector != null) {
+            // Keep the newest frame and analyse it as soon as the running detect() call returns.
+            if (mPendingImage != null) mPendingImage.close();
+            mPendingImage = image;
+        } else {
+            mLastFrameMs = now;
+            try {
+                processFrame(image);
+            } finally {
+                image.close();
+            }
         }
         logStats();
     }
 
+    private void processPendingImage() {
+        final Image pending = mPendingImage;
+        mPendingImage = null;
+        if (pending == null) return;
+        mLastFrameMs = System.currentTimeMillis();
+        try {
+            processFrame(pending);
+        } finally {
+            pending.close();
+        }
+    }
+
+    /**
+     * Converts the frame into the shared memory and hands it to the detect thread. Frames are skipped while the
+     * detector is not connected or the previous detect() call is still running. Pipeline thread.
+     */
     private void processFrame(Image image) {
         final IHailoDetector detector = mDetector;
         if (detector == null) {
-            mHandler.post(this::connect);
+            requestDetector();
             return;
+        }
+        if (mDetectBusy) return;
+        if (!mAbandonedThreads.isEmpty()) {
+            mAbandonedThreads.removeIf(t -> !t.isAlive());
+            // A detector that keeps hanging would otherwise cost one blocked thread per DETECT_TIMEOUT_MS.
+            if (mAbandonedThreads.size() >= MAX_ABANDONED_CALLS) return;
         }
         final int w = image.getWidth();
         final int h = image.getHeight();
-        logFrameLayoutOnce(image);
+        mAnalysisLayout.log(image);
+        final ParcelFileDescriptor fd;
+        final Bitmap frame;
         try {
             final long tConv = System.nanoTime();
             ensureFrameMemory(w * h * 3);
             final Listener viewer = mListener;
             if (viewer != null && (mArgb == null || mArgb.length != w * h)) mArgb = new int[w * h];
             mConverter.toRgb(image, mFrameBuffer, viewer != null ? mArgb : null);
-            // The HAL stream only has one buffer, so give it back before the (slow) inference.
+            // The HAL stream only has few buffers, so give it back before the (slow) inference.
             image.close();
-            Detection[] detections;
+            final long tBmp = System.nanoTime();
+            mStatsConvertMs += (tBmp - tConv) / 1e6;
+            frame = viewer != null ? Bitmap.createBitmap(mArgb, w, h, Bitmap.Config.ARGB_8888) : null;
+            mStatsBitmapMs += (System.nanoTime() - tBmp) / 1e6;
+            fd = ParcelFileDescriptor.dup(mFrameMemory.getFileDescriptor());
+        } catch (java.io.IOException | ErrnoException | RuntimeException e) {
+            mStatsErrors++;
+            Log.w(TAG, "frame conversion failed: " + e);
+            return;
+        }
+        final int generation = mDetectGeneration;
+        final boolean readStatus = System.currentTimeMillis() - mLastStatusMs >= 1000;
+        if (readStatus) mLastStatusMs = System.currentTimeMillis();
+        mDetectBusy = true;
+        mDetectStartMs = System.currentTimeMillis();
+        mDetectHandler.post(() -> {
+            Detection[] detections = null;
+            Exception error = null;
             final long t0 = System.nanoTime();
-            mStatsConvertMs += (t0 - tConv) / 1e6;
-            try (ParcelFileDescriptor fd = ParcelFileDescriptor.dup(mFrameMemory.getFileDescriptor())) {
-                detections = detector.detect(fd, w, h, MIN_SCORE);
+            try (ParcelFileDescriptor f = fd) {
+                detections = detector.detect(f, w, h, MIN_SCORE);
+            } catch (RemoteException | java.io.IOException | RuntimeException e) {
+                error = e;
             }
             final double detectMs = (System.nanoTime() - t0) / 1e6;
+            final float npu = detections != null && readStatus ? readNpuUtilization(detector) : Float.NaN;
+            final Detection[] result = detections;
+            final Exception failure = error;
+            mHandler.post(() -> onDetectDone(generation, result, failure, detectMs, npu, frame));
+        });
+    }
+
+    /** Result of a detect() call, back on the pipeline thread. */
+    private void onDetectDone(int generation, Detection[] detections, Exception error, double detectMs, float npu,
+            Bitmap frame) {
+        if (generation != mDetectGeneration) {
+            Log.i(TAG, "abandoned detect call returned after " + Math.round(detectMs) + " ms");
+            return;
+        }
+        mDetectBusy = false;
+        if (error != null) {
+            mStatsErrors++;
+            Log.w(TAG, "detect failed: " + error);
+        } else {
             mStatsDetectMs += detectMs;
             mStatsFrames++;
+            if (!Float.isNaN(npu)) mNpuPercent = npu;
             publish(detections);
-            updateNpuUtilization(detector);
-            final Listener listener = viewer;
-            if (listener != null) {
-                final long tBmp = System.nanoTime();
-                listener.onResult(detections, Bitmap.createBitmap(mArgb, w, h, Bitmap.Config.ARGB_8888), mFps,
-                        detectMs, mNpuPercent);
-                mStatsBitmapMs += (System.nanoTime() - tBmp) / 1e6;
+            final Listener listener = mListener;
+            if (listener != null && frame != null) {
+                listener.onResult(detections, frame, mFps, detectMs, mNpuPercent);
             }
-        } catch (RemoteException | java.io.IOException | ErrnoException | RuntimeException e) {
-            mStatsErrors++;
-            Log.w(TAG, "detect failed: " + e);
         }
+        processPendingImage();
     }
 
     /**
-     * Reads the accelerator utilization from the detector status ("ready frames=.. avg_ms=.. npu=7.4") at
-     * most once per second.
+     * Reads the accelerator utilization from the detector status ("ready frames=.. avg_ms=.. npu=7.4"), NaN if
+     * unavailable. Detect thread, at most once per second.
      */
-    private void updateNpuUtilization(IHailoDetector detector) {
-        final long now = System.currentTimeMillis();
-        if (now - mLastStatusMs < 1000) return;
-        mLastStatusMs = now;
+    private static float readNpuUtilization(IHailoDetector detector) {
         try {
             final String status = detector.getStatus();
             final int i = status.indexOf("npu=");
             if (i >= 0) {
                 int end = status.indexOf(' ', i);
                 if (end < 0) end = status.length();
-                mNpuPercent = Float.parseFloat(status.substring(i + 4, end));
+                return Float.parseFloat(status.substring(i + 4, end));
             }
         } catch (RemoteException | NumberFormatException e) {
             Log.w(TAG, "cannot read detector status: " + e);
         }
+        return Float.NaN;
     }
 
-    private int mLoggedLayoutW;
-    private int mLoggedLayoutCount;
-
     /**
-     * Logs the plane layout of the first frames and whether every row of the luma plane is identical.
-     * Identical rows over the whole height cannot come from a real image; that points at a stride
-     * problem in the camera HAL (every row read from the same memory).
+     * Logs the plane layout of the first frames of a stream and whether every row of the luma plane is
+     * identical. Identical rows over the whole height cannot come from a real image; that points at a
+     * stride problem in the camera HAL (every row read from the same memory).
      */
-    private void logFrameLayoutOnce(Image image) {
-        if (mLoggedLayoutW == image.getWidth() && mLoggedLayoutCount >= 3) return;
-        if (mLoggedLayoutW != image.getWidth()) mLoggedLayoutCount = 0;
-        mLoggedLayoutW = image.getWidth();
-        mLoggedLayoutCount++;
+    private static final class LayoutLog {
+        private final String mName;
+        private int mWidth;
+        private int mCount;
 
-        final Image.Plane[] planes = image.getPlanes();
-        final ByteBuffer y = planes[0].getBuffer();
-        final int w = image.getWidth();
-        final int h = image.getHeight();
-        final int stride = planes[0].getRowStride();
-        int differing = 0;
-        long checked = 0;
-        for (int row = 1; row < h; row++) {
-            checked++;
-            boolean same = true;
-            for (int x = 0; x < w && same; x += 7) {
-                if (y.get(row * stride + x) != y.get(x)) same = false;
-            }
-            if (!same) differing++;
+        LayoutLog(String name) {
+            mName = name;
         }
-        Log.i(TAG, String.format("frame %dx%d format=0x%x stride Y=%d U=%d/%d V=%d/%d, rows differing from row 0: %d of %d%s",
-                w, h, image.getFormat(), stride, planes[1].getRowStride(), planes[1].getPixelStride(),
-                planes[2].getRowStride(), planes[2].getPixelStride(), differing, checked,
-                differing == 0 ? "  <-- ALL ROWS IDENTICAL" : ""));
+
+        void log(Image image) {
+            if (mWidth == image.getWidth() && mCount >= 3) return;
+            if (mWidth != image.getWidth()) mCount = 0;
+            mWidth = image.getWidth();
+            mCount++;
+
+            final Image.Plane[] planes = image.getPlanes();
+            final ByteBuffer y = planes[0].getBuffer();
+            final int w = image.getWidth();
+            final int h = image.getHeight();
+            final int stride = planes[0].getRowStride();
+            int differing = 0;
+            long checked = 0;
+            for (int row = 1; row < h; row++) {
+                checked++;
+                boolean same = true;
+                for (int x = 0; x < w && same; x += 7) {
+                    if (y.get(row * stride + x) != y.get(x)) same = false;
+                }
+                if (!same) differing++;
+            }
+            Log.i(TAG, String.format("%s frame %dx%d format=0x%x stride Y=%d U=%d/%d V=%d/%d,"
+                    + " rows differing from row 0: %d of %d%s", mName,
+                    w, h, image.getFormat(), stride, planes[1].getRowStride(), planes[1].getPixelStride(),
+                    planes[2].getRowStride(), planes[2].getPixelStride(), differing, checked,
+                    differing == 0 ? "  <-- ALL ROWS IDENTICAL" : ""));
+        }
     }
 
     private void ensureFrameMemory(int bytes) throws ErrnoException {
         if (mFrameMemory != null && mFrameBytes == bytes) return;
-        if (mFrameMemory != null) {
-            SharedMemory.unmap(mFrameBuffer);
-            mFrameMemory.close();
-        }
+        releaseFrameMemory();
         mFrameMemory = SharedMemory.create("hailo_frame", bytes);
         mFrameBuffer = mFrameMemory.mapReadWrite();
         mFrameBytes = bytes;
+    }
+
+    /** Unmaps the frame memory; a detect call still running keeps its own descriptor of it. */
+    private void releaseFrameMemory() {
+        if (mFrameMemory == null) return;
+        SharedMemory.unmap(mFrameBuffer);
+        mFrameMemory.close();
+        mFrameMemory = null;
+        mFrameBuffer = null;
+        mFrameBytes = 0;
     }
 
     private void publish(Detection[] detections) {
@@ -582,12 +922,15 @@ public class HailoVisionService extends Service {
         if (elapsed >= 1000) mFps = mStatsFrames * 1000.0f / elapsed;
         if (elapsed < STATS_INTERVAL_MS) return;
         final int n = Math.max(1, mStatsFrames);
-        Log.i(TAG, String.format("%.1f fps (camera %.1f fps), %d errors, avg ms: yuv->rgb %.1f detect %.1f bitmap %.1f,"
-                + " last: [%s]", mStatsFrames * 1000.0 / elapsed, mStatsCameraFrames * 1000.0 / elapsed, mStatsErrors,
-                mStatsConvertMs / n, mStatsDetectMs / n, mStatsBitmapMs / n, mLastSummary));
+        final String preview = mPreviewReader != null && !mPreviewFailed
+                ? String.format(" preview %.1f fps", mStatsPreviewFrames * 1000.0 / elapsed) : "";
+        Log.i(TAG, String.format("%.1f fps (camera %.1f fps%s), %d errors, avg ms: yuv->rgb %.1f detect %.1f bitmap %.1f,"
+                + " last: [%s]", mStatsFrames * 1000.0 / elapsed, mStatsCameraFrames * 1000.0 / elapsed, preview,
+                mStatsErrors, mStatsConvertMs / n, mStatsDetectMs / n, mStatsBitmapMs / n, mLastSummary));
         mStatsStartMs = now;
         mStatsFrames = 0;
         mStatsCameraFrames = 0;
+        mStatsPreviewFrames = 0;
         mStatsErrors = 0;
         mStatsConvertMs = 0;
         mStatsDetectMs = 0;
