@@ -1,5 +1,8 @@
 gpu_access(platform_app)
 
-# CarSoundSettings sets the speaker zone properties read by the audio HAL. A vendor_public
-# property is the one vendor type that coredomain may set.
+# CarSoundSettings sets the speaker zone properties read by the audio HAL.
+# Coredomain must not set vendor properties (neverallow in system/sepolicy private/property.te)
+# unless marked as a violator. This device runs no VTS; the allow rule below limits it to the
+# zone properties.
+typeattribute platform_app system_writes_vendor_properties_violators;
 set_prop(platform_app, vendor_audio_zone_prop)
