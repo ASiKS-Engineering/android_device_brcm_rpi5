@@ -56,6 +56,9 @@ class StreamAlsaBase : public StreamCommonImpl {
     // Helper used by subclass start() implementations to open ALSA device proxies.
     // Returns ::android::NO_INIT if no proxies could be opened, ::android::OK otherwise.
     ::android::status_t openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies);
+    // Same, with a PCM configuration that differs from the stream's (e.g. more channels).
+    ::android::status_t openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies,
+                                          struct pcm_config* config);
 
     const size_t mBufferSizeFrames;
     const size_t mFrameSizeBytes;

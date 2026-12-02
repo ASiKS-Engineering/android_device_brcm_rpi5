@@ -49,6 +49,7 @@ class StreamPrimary : public StreamAlsaMonoPipe {
 
   protected:
     std::vector<alsa::DeviceProfile> getDeviceProfiles() override;
+    unsigned getOutputHwChannelCount() override;
     bool isStubStream();
 
     const bool mIsAsynchronous;

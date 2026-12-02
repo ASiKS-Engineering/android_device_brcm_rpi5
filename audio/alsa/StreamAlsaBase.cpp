@@ -105,6 +105,11 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
 }
 
 ::android::status_t StreamAlsaBase::openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies) {
+    return openDeviceProxies(proxies, const_cast<struct pcm_config*>(&mConfig.value()));
+}
+
+::android::status_t StreamAlsaBase::openDeviceProxies(std::vector<alsa::DeviceProxy>* proxies,
+                                                      struct pcm_config* config) {
     for (const auto& device : getDeviceProfiles()) {
         if ((device.direction == PCM_OUT && mIsInput) ||
             (device.direction == PCM_IN && !mIsInput)) {
@@ -115,12 +120,10 @@ ndk::ScopedAStatus StreamAlsaBase::setGain(float gain) {
             // Always ask alsa configure as required since the configuration should be supported
             // by the connected device. That is guaranteed by `setAudioPortConfig` and
             // `setAudioPatch`.
-            proxy = alsa::openProxyForExternalDevice(
-                    device, const_cast<struct pcm_config*>(&mConfig.value()),
-                    true /*require_exact_match*/);
+            proxy = alsa::openProxyForExternalDevice(device, config,
+                                                     true /*require_exact_match*/);
         } else {
-            proxy = alsa::openProxyForAttachedDevice(
-                    device, const_cast<struct pcm_config*>(&mConfig.value()), mBufferSizeFrames);
+            proxy = alsa::openProxyForAttachedDevice(device, config, mBufferSizeFrames);
         }
         if (proxy.get() == nullptr) {
             return ::android::NO_INIT;

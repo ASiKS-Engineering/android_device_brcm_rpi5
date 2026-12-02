@@ -23,6 +23,8 @@
 #include <media/nbaio/MonoPipe.h>
 #include <media/nbaio/MonoPipeReader.h>
 
+#include <android-base/properties.h>
+
 #include "StreamAlsaBase.h"
 
 namespace aidl::android::hardware::audio::core {
@@ -43,7 +45,19 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
                                  int32_t* latencyMs) override;
     void shutdown() override;
 
+  protected:
+    // ALSA channel count for output streams; 0 keeps the stream's channel count.
+    // When larger than a stereo stream, the stereo signal is copied to every channel pair
+    // and a gain per pair is applied (set by the CarSoundSettings app):
+    //   pair 0 (ch 1/2)  cab front   fader   sys.audio.asiks.fader  (-1 rear .. +1 front)
+    //   pair 1 (ch 3/4)  cab rear    fader
+    //   pair 2+ (5/6, 7/8) living area     sys.audio.asiks.living (0 .. 1)
+    virtual unsigned getOutputHwChannelCount() { return 0; }
+
   private:
+    void expandToHwChannels(const void* src, void* dst, size_t frames);
+    void updateTargetGains();
+
     ::android::NBAIO_Format getPipeFormat() const;
     ::android::sp<::android::MonoPipe> makeSink(bool writeCanBlock);
     ::android::sp<::android::MonoPipeReader> makeSource(::android::MonoPipe* pipe);
@@ -57,6 +71,17 @@ class StreamAlsaMonoPipe : public StreamAlsaBase {
     std::vector<::android::sp<::android::MonoPipeReader>> mSources;
     std::vector<std::thread> mIoThreads;
     std::atomic<bool> mIoThreadIsRunning = false;  // used by all threads
+
+    // Channel expansion, set up in start() and used on the output I/O thread only.
+    unsigned mHwChannels = 0;  // 0 = no expansion
+    size_t mHwFrameSizeBytes = 0;
+    ::android::base::CachedProperty mFaderProp{"sys.audio.asiks.fader"};
+    ::android::base::CachedProperty mLivingProp{"sys.audio.asiks.living"};
+    float mFader = 0.f;
+    float mLiving = 1.f;
+    // Linear gain per zone: 0 = cab front, 1 = cab rear, 2 = living area. Ramped per buffer.
+    float mTargetGains[3] = {1.f, 1.f, 1.f};
+    float mCurrentGains[3] = {1.f, 1.f, 1.f};
 };
 
 }  // namespace aidl::android::hardware::audio::core

@@ -17,6 +17,10 @@
 #define LOG_TAG "AHAL_StreamAlsaMonoPipe"
 #include <Log.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
 #include <media/AidlConversionCppNdk.h>
 
 #include "core-impl/StreamAlsaMonoPipe.h"
@@ -74,9 +78,32 @@ StreamAlsaMonoPipe::~StreamAlsaMonoPipe() {
     decltype(mAlsaDeviceProxies) alsaDeviceProxies;
     decltype(mSources) sources;
     decltype(mSinks) sinks;
-    if (::android::status_t status = openDeviceProxies(&alsaDeviceProxies);
-        status != ::android::OK) {
-        return status;
+    mHwChannels = 0;
+    if (const unsigned hwChannels = mIsInput ? 0 : getOutputHwChannelCount();
+        hwChannels > mConfig->channels) {
+        if (mConfig->channels != 2 || (mConfig->format != PCM_FORMAT_S16_LE &&
+                                       mConfig->format != PCM_FORMAT_S32_LE)) {
+            LOG(WARNING) << __func__ << ": channel expansion needs a 16/32 bit stereo stream, have "
+                         << mConfig->channels << " channels, format " << mConfig->format;
+        } else {
+            struct pcm_config hwConfig = mConfig.value();
+            hwConfig.channels = hwChannels;
+            if (openDeviceProxies(&alsaDeviceProxies, &hwConfig) == ::android::OK) {
+                mHwChannels = hwChannels;
+                mHwFrameSizeBytes = mFrameSizeBytes / mConfig->channels * hwChannels;
+                LOG(INFO) << __func__ << ": stereo expanded to " << hwChannels << " ALSA channels";
+            } else {
+                LOG(WARNING) << __func__ << ": cannot open " << hwChannels
+                             << " ALSA channels, falling back to stereo";
+                alsaDeviceProxies.clear();
+            }
+        }
+    }
+    if (mHwChannels == 0) {
+        if (::android::status_t status = openDeviceProxies(&alsaDeviceProxies);
+            status != ::android::OK) {
+            return status;
+        }
     }
     for (size_t i = 0; i < alsaDeviceProxies.size(); ++i) {
         auto sink = makeSink(mIsInput);  // Do not block the writer when it is on our thread.
@@ -189,11 +216,19 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
 #endif
     const size_t bufferSize = mBufferSizeFrames * mFrameSizeBytes;
     std::vector<char> buffer(bufferSize);
+    std::vector<char> hwBuffer(mHwChannels != 0 ? mBufferSizeFrames * mHwFrameSizeBytes : 0);
     while (mIoThreadIsRunning) {
         ssize_t framesReadOrError = mSources[idx]->read(&buffer[0], mBufferSizeFrames);
         if (framesReadOrError > 0) {
-            int ret = proxy_write_with_retries(mAlsaDeviceProxies[idx].get(), &buffer[0],
-                                               framesReadOrError * mFrameSizeBytes,
+            const void* out = &buffer[0];
+            size_t outBytes = framesReadOrError * mFrameSizeBytes;
+            if (mHwChannels != 0) {
+                updateTargetGains();
+                expandToHwChannels(&buffer[0], &hwBuffer[0], framesReadOrError);
+                out = &hwBuffer[0];
+                outBytes = framesReadOrError * mHwFrameSizeBytes;
+            }
+            int ret = proxy_write_with_retries(mAlsaDeviceProxies[idx].get(), out, outBytes,
                                                mReadWriteRetries);
             // Errors when the stream is being stopped are expected.
             LOG_IF(WARNING, ret != 0 && mIoThreadIsRunning)
@@ -207,6 +242,70 @@ void StreamAlsaMonoPipe::outputIoThread(size_t idx) {
             LOG(WARNING) << __func__ << "[" << idx
                          << "]: Error while reading from the pipe: " << framesReadOrError;
         }
+    }
+}
+
+namespace {
+
+float parseGainProperty(const char* value, float defaultValue, float min, float max) {
+    if (value == nullptr || *value == '\0') return defaultValue;
+    char* end = nullptr;
+    const float v = strtof(value, &end);
+    if (end == value || !std::isfinite(v)) return defaultValue;
+    return std::clamp(v, min, max);
+}
+
+// Copies each stereo frame to every channel pair of the output frame. 'gains' holds the
+// start gain per zone and is advanced to 'targets' linearly across the buffer to avoid clicks.
+template <typename T>
+void expandStereo(const T* src, T* dst, size_t frames, unsigned hwChannels, float* gains,
+                  const float* targets) {
+    constexpr int kZones = 3;
+    float step[kZones];
+    for (int z = 0; z < kZones; ++z) step[z] = (targets[z] - gains[z]) / frames;
+    const unsigned pairs = hwChannels / 2;
+    for (size_t f = 0; f < frames; ++f) {
+        const T l = src[2 * f];
+        const T r = src[2 * f + 1];
+        T* o = dst + f * hwChannels;
+        for (unsigned p = 0; p < pairs; ++p) {
+            const int zone = std::min<int>(p, kZones - 1);
+            const float g = gains[zone] + step[zone] * (f + 1);
+            if constexpr (sizeof(T) == 2) {
+                o[2 * p] = static_cast<T>(std::lrintf(l * g));
+                o[2 * p + 1] = static_cast<T>(std::lrintf(r * g));
+            } else {
+                const int64_t q = static_cast<int64_t>(std::llrintf(g * (1 << 30)));
+                o[2 * p] = static_cast<T>((static_cast<int64_t>(l) * q) >> 30);
+                o[2 * p + 1] = static_cast<T>((static_cast<int64_t>(r) * q) >> 30);
+            }
+        }
+        if (hwChannels % 2 != 0) o[hwChannels - 1] = 0;
+    }
+    for (int z = 0; z < kZones; ++z) gains[z] = targets[z];
+}
+
+}  // namespace
+
+void StreamAlsaMonoPipe::updateTargetGains() {
+    bool changed = false;
+    const char* fader = mFaderProp.Get(&changed);
+    if (changed) mFader = parseGainProperty(fader, 0.f, -1.f, 1.f);
+    changed = false;
+    const char* living = mLivingProp.Get(&changed);
+    if (changed) mLiving = parseGainProperty(living, 1.f, 0.f, 1.f);
+    mTargetGains[0] = std::min(1.f, 1.f + mFader);  // cab front
+    mTargetGains[1] = std::min(1.f, 1.f - mFader);  // cab rear
+    mTargetGains[2] = mLiving;                       // living area
+}
+
+void StreamAlsaMonoPipe::expandToHwChannels(const void* src, void* dst, size_t frames) {
+    if (mConfig->format == PCM_FORMAT_S16_LE) {
+        expandStereo(static_cast<const int16_t*>(src), static_cast<int16_t*>(dst), frames,
+                     mHwChannels, mCurrentGains, mTargetGains);
+    } else {
+        expandStereo(static_cast<const int32_t*>(src), static_cast<int32_t*>(dst), frames,
+                     mHwChannels, mCurrentGains, mTargetGains);
     }
 }
 

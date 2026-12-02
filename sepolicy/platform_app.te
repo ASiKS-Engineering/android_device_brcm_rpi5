@@ -1,1 +1,4 @@
 gpu_access(platform_app)
+
+# CarSoundSettings sets persist.audio.asiks.* / sys.audio.asiks.* for the audio HAL.
+set_prop(platform_app, audio_prop)

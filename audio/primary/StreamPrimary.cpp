@@ -176,6 +176,17 @@ std::vector<alsa::DeviceProfile> StreamPrimary::getDeviceProfiles() {
                                 .isExternal = false}};
 }
 
+// Multichannel DACs (HiFiBerry DAC8x): persist.audio.asiks.channels = 4 or 8 opens the DAC
+// with that many channels and copies the stereo mix to every pair (see StreamAlsaMonoPipe).
+// Set by the CarSoundSettings app; takes effect when the stream is started next.
+unsigned StreamPrimary::getOutputHwChannelCount() {
+    if (mIsInput || GetProperty("persist.vendor.audio.device", "hdmi0") != "dac") {
+        return 0;
+    }
+    const int channels = ::android::base::GetIntProperty("persist.audio.asiks.channels", 2);
+    return (channels == 4 || channels == 8) ? channels : 0;
+}
+
 bool StreamPrimary::isStubStream() {
     std::lock_guard l(mLock);
     return mAlsaDeviceId == kStubDeviceId;
