@@ -13,6 +13,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
+    <!-- A camera foreground service started from the background (BootReceiver) does not get camera access
+         ("while-in-use" restriction) unless the app holds this permission (ActiveServices:
+         REASON_BACKGROUND_ACTIVITY_PERMISSION). START_FOREGROUND_SERVICES_FROM_BACKGROUND alone only allows
+         the start itself. -->
+    <uses-permission android:name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
