@@ -7,7 +7,13 @@
         android:name="com.asiks.hailovision.permission.SEND_SPEED_LIMIT"
         android:protectionLevel="signature" />
 
+    <!-- Required to bind IHailoVisionPreview (camera display stream for the AR navigation). -->
+    <permission
+        android:name="com.asiks.hailovision.permission.CAMERA_PREVIEW"
+        android:protectionLevel="signature" />
+
     <uses-permission android:name="com.asiks.hailovision.permission.SEND_SPEED_LIMIT" />
+    <uses-permission android:name="com.asiks.hailovision.permission.CAMERA_PREVIEW" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
@@ -44,8 +50,14 @@
         <service
             android:name=".HailoVisionService"
             android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="camera" />
+            android:exported="true"
+            android:permission="com.asiks.hailovision.permission.CAMERA_PREVIEW"
+            android:foregroundServiceType="camera">
+            <!-- Other apps (signature permission) bind IHailoVisionPreview with this action. -->
+            <intent-filter>
+                <action android:name="com.asiks.hailovision.action.BIND_PREVIEW" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".BootReceiver"

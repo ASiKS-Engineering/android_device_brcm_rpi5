@@ -189,22 +189,173 @@ public class HailoVisionService extends Service {
      * the session no longer uses the surface, so the caller may release it afterwards.
      */
     public void setPreviewSurface(Surface surface) {
-        if (mHandler == null) return;
-        final CountDownLatch done = new CountDownLatch(1);
-        mHandler.post(() -> {
-            if (mPreviewSurface != surface) {
-                mPreviewSurface = surface;
-                mPreviewFailed = false;
-                if (mCamera != null && mReader != null) recreateSession();
+        runOnPipeline(() -> {
+            if (surface != null && mRemoteSurface) {
+                // HailoVision's own viewer takes the stream from the remote client.
+                notifyRemoteStopped(IHailoVisionPreviewCallback.REASON_REPLACED);
             }
-            done.countDown();
+            if (surface != null || !mRemoteSurface) applyPreviewSurface(surface, false);
+        }, surface == null);
+    }
+
+    /** Runs r on the pipeline thread; with wait, returns once it ran (at most 2 s). */
+    private void runOnPipeline(Runnable r, boolean wait) {
+        final Handler handler = mHandler;
+        if (handler == null) return;
+        final CountDownLatch done = new CountDownLatch(1);
+        handler.post(() -> {
+            try {
+                r.run();
+            } finally {
+                done.countDown();
+            }
         });
-        if (surface == null) {
+        if (wait) {
             try {
                 done.await(2, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /** Sets the display surface of the session (null removes it). remote: owned by the attached client. */
+    private void applyPreviewSurface(Surface surface, boolean remote) {
+        mRemoteSurface = remote && surface != null;
+        if (mPreviewSurface == surface) return;
+        mPreviewSurface = surface;
+        mPreviewFailed = false;
+        if (mCamera != null && mReader != null) recreateSession();
+    }
+
+    /*
+     * IHailoVisionPreview: one remote client (the navigation app) at a time. All state on the pipeline thread.
+     */
+    private IHailoVisionPreviewCallback mRemote;
+    private IBinder.DeathRecipient mRemoteDeath;
+    private boolean mRemoteSurface; // mPreviewSurface belongs to mRemote
+    private boolean mRemoteStreaming; // onPreviewStarted was sent and no onPreviewStopped since
+
+    private final IHailoVisionPreview.Stub mPreviewBinder = new IHailoVisionPreview.Stub() {
+        @Override
+        public int getVersion() {
+            return IHailoVisionPreview.VERSION;
+        }
+
+        @Override
+        public void attach(IHailoVisionPreviewCallback callback) {
+            if (callback == null) return;
+            final int uid = Binder.getCallingUid();
+            runOnPipeline(() -> attachRemote(callback, uid), false);
+        }
+
+        @Override
+        public void setSurface(IHailoVisionPreviewCallback callback, Surface surface) {
+            if (callback == null) return;
+            runOnPipeline(() -> {
+                if (!isRemote(callback)) {
+                    Log.w(TAG, "preview client: setSurface from a client that is not attached");
+                    return;
+                }
+                if (surface == null) {
+                    if (mRemoteSurface) {
+                        notifyRemoteStopped(0);
+                        applyPreviewSurface(null, false);
+                    }
+                    return;
+                }
+                Log.i(TAG, "preview client: surface set");
+                applyPreviewSurface(surface, true);
+            }, surface == null);
+        }
+
+        @Override
+        public void detach(IHailoVisionPreviewCallback callback) {
+            if (callback == null) return;
+            runOnPipeline(() -> {
+                if (isRemote(callback)) detachRemote();
+            }, true);
+        }
+    };
+
+    private boolean isRemote(IHailoVisionPreviewCallback callback) {
+        return mRemote != null && mRemote.asBinder() == callback.asBinder();
+    }
+
+    private void attachRemote(IHailoVisionPreviewCallback callback, int uid) {
+        if (isRemote(callback)) {
+            notifyRemoteAvailable();
+            return;
+        }
+        if (mRemote != null) {
+            notifyRemoteStopped(IHailoVisionPreviewCallback.REASON_REPLACED);
+            detachRemote();
+        }
+        final IBinder binder = callback.asBinder();
+        final IBinder.DeathRecipient death = () -> mHandler.post(() -> {
+            if (mRemote != null && mRemote.asBinder() == binder) {
+                Log.i(TAG, "preview client died");
+                detachRemote();
+            }
+        });
+        try {
+            binder.linkToDeath(death, 0);
+        } catch (RemoteException e) {
+            return; // already dead
+        }
+        mRemote = callback;
+        mRemoteDeath = death;
+        Log.i(TAG, "preview client attached (uid " + uid + ")");
+        notifyRemoteAvailable();
+    }
+
+    private void detachRemote() {
+        if (mRemote == null) return;
+        if (mRemoteSurface) applyPreviewSurface(null, false);
+        mRemote.asBinder().unlinkToDeath(mRemoteDeath, 0);
+        mRemote = null;
+        mRemoteDeath = null;
+        mRemoteStreaming = false;
+        Log.i(TAG, "preview client detached");
+    }
+
+    /** Tells the remote client the display size once the camera is open. Pipeline thread. */
+    private void notifyRemoteAvailable() {
+        final IHailoVisionPreviewCallback remote = mRemote;
+        if (remote == null || mCamera == null) return;
+        try {
+            if (mPreviewSize == null || PREVIEW_YUV.equals(mPreviewMode)) {
+                remote.onPreviewStopped(IHailoVisionPreviewCallback.REASON_UNAVAILABLE);
+            } else {
+                remote.onPreviewAvailable(mPreviewSize.getWidth(), mPreviewSize.getHeight());
+            }
+        } catch (RemoteException e) {
+            Log.w(TAG, "preview client unreachable", e);
+        }
+    }
+
+    private void notifyRemoteStarted() {
+        final IHailoVisionPreviewCallback remote = mRemote;
+        if (remote == null) return;
+        mRemoteStreaming = true;
+        try {
+            remote.onPreviewStarted();
+        } catch (RemoteException e) {
+            Log.w(TAG, "preview client unreachable", e);
+        }
+    }
+
+    /** reason 0: the client removed the surface itself, so only the state is reset. */
+    private void notifyRemoteStopped(int reason) {
+        final IHailoVisionPreviewCallback remote = mRemote;
+        final boolean wasStreaming = mRemoteStreaming;
+        mRemoteStreaming = false;
+        if (remote == null || reason == 0) return;
+        if (!wasStreaming && reason == IHailoVisionPreviewCallback.REASON_CAMERA_CLOSED) return;
+        try {
+            remote.onPreviewStopped(reason);
+        } catch (RemoteException e) {
+            Log.w(TAG, "preview client unreachable", e);
         }
     }
 
@@ -223,6 +374,11 @@ public class HailoVisionService extends Service {
         nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, getString(R.string.app_name),
                 NotificationManager.IMPORTANCE_MIN));
         enterForeground();
+        // Created here (not in onStartCommand) so that binder calls of a client that binds first find the thread.
+        mThread = new HandlerThread("hailovision");
+        mThread.start();
+        mHandler = new Handler(mThread.getLooper());
+        startDetectThread();
     }
 
     /** Becomes a camera foreground service. Fails (without crashing) while CAMERA is not granted. */
@@ -250,10 +406,6 @@ public class HailoVisionService extends Service {
         }
         if (!mStarted) {
             mStarted = true;
-            mThread = new HandlerThread("hailovision");
-            mThread.start();
-            mHandler = new Handler(mThread.getLooper());
-            startDetectThread();
             mHandler.post(() -> {
                 requestDetector();
                 openCamera();
@@ -264,6 +416,7 @@ public class HailoVisionService extends Service {
 
     @Override
     public IBinder onBind(Intent intent) {
+        if (IHailoVisionPreview.ACTION_BIND.equals(intent.getAction())) return mPreviewBinder;
         return mBinder;
     }
 
@@ -393,7 +546,10 @@ public class HailoVisionService extends Service {
         }
     }
 
-    /** Reads the preview prototype properties and picks the preview size (see PREVIEW_*). */
+    /**
+     * Reads the preview prototype properties and picks the preview size (see PREVIEW_*). With the prototype off the
+     * size is still chosen, for the display surface of a remote client (IHailoVisionPreview).
+     */
     private void setUpPreview(StreamConfigurationMap map) {
         mPreviewSize = null;
         mPreviewFailed = false;
@@ -402,13 +558,12 @@ public class HailoVisionService extends Service {
             mPreviewReader = null;
         }
         mPreviewMode = SystemProperties.get("debug.hailovision.preview", PREVIEW_OFF);
-        if (PREVIEW_OFF.equals(mPreviewMode) || map == null) return;
-        if (!PREVIEW_YUV.equals(mPreviewMode) && !PREVIEW_TEXTURE.equals(mPreviewMode)
-                && !PREVIEW_SURFACE.equals(mPreviewMode)) {
+        if (!PREVIEW_OFF.equals(mPreviewMode) && !PREVIEW_YUV.equals(mPreviewMode)
+                && !PREVIEW_TEXTURE.equals(mPreviewMode) && !PREVIEW_SURFACE.equals(mPreviewMode)) {
             Log.w(TAG, "unknown debug.hailovision.preview '" + mPreviewMode + "', preview off");
             mPreviewMode = PREVIEW_OFF;
-            return;
         }
+        if (map == null) return;
         final Size[] sizes = PREVIEW_YUV.equals(mPreviewMode)
                 ? map.getOutputSizes(ImageFormat.YUV_420_888)
                 : map.getOutputSizes(android.graphics.SurfaceTexture.class);
@@ -495,6 +650,7 @@ public class HailoVisionService extends Service {
                     return;
                 }
                 mCamera = camera;
+                notifyRemoteAvailable();
                 createSession();
             }
 
@@ -559,6 +715,11 @@ public class HailoVisionService extends Service {
                     listener.onStreaming(mAnalysisSize.getWidth(), mAnalysisSize.getHeight());
                 }
                 if (preview == null) requestPreviewSurface();
+                if (preview != null && mRemoteSurface) {
+                    notifyRemoteStarted();
+                } else if (mRemoteStreaming) {
+                    notifyRemoteStopped(IHailoVisionPreviewCallback.REASON_CAMERA_CLOSED);
+                }
             } catch (CameraAccessException | IllegalStateException e) {
                 Log.e(TAG, "setRepeatingRequest failed", e);
                 scheduleRestart();
@@ -573,6 +734,10 @@ public class HailoVisionService extends Service {
                 Log.e(TAG, "session configuration with preview " + mPreviewMode + " " + mPreviewSize
                         + " failed, continuing without preview");
                 mPreviewFailed = true;
+                if (mRemoteSurface) {
+                    mRemoteStreaming = true; // the client must hear about it even before a first start
+                    notifyRemoteStopped(IHailoVisionPreviewCallback.REASON_CONFIG_FAILED);
+                }
                 mHandler.post(HailoVisionService.this::recreateSession);
                 return;
             }
@@ -643,6 +808,7 @@ public class HailoVisionService extends Service {
 
     private void closeCamera() {
         mCameraGeneration++; // a pending openCamera() result is closed again when it arrives
+        notifyRemoteStopped(IHailoVisionPreviewCallback.REASON_CAMERA_CLOSED);
         if (mPendingImage != null) {
             mPendingImage.close();
             mPendingImage = null;

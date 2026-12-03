@@ -1,6 +1,13 @@
 android_app {
     name: "HailoVision",
-    srcs: ["src/**/*.java"],
+    srcs: [
+        "src/**/*.java",
+        "aidl/**/*.aidl",
+    ],
+    aidl: {
+        local_include_dirs: ["aidl"],
+        include_dirs: ["frameworks/native/aidl/gui"], // android.view.Surface
+    },
     manifest: "AndroidManifest.xml",
     resource_dirs: ["res"],
     platform_apis: true,
