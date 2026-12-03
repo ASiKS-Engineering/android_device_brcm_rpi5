@@ -66,9 +66,12 @@ const char* const kCocoLabels[80] = {
 
 void setState(const std::string& value) { __system_property_set(kStateProp, value.substr(0, 90).c_str()); }
 
+// Model of every image (COCO); also the fallback when the configured model is not installed.
+constexpr const char* kDefaultModel = "/vendor/etc/hailo/models/default.hef";
+
 struct Config {
     std::string runtimeLibrary = "/vendor/lib64/libhailort.so";
-    std::string modelPath = "/vendor/etc/hailo/models/default.hef";
+    std::string modelPath = kDefaultModel;
     // Further models that run on every frame next to modelPath (e.g. a traffic sign model next to COCO).
     std::vector<std::string> extraModels;
 };
@@ -101,6 +104,13 @@ Config loadConfig() {
         if (key == "runtime_library") cfg.runtimeLibrary = value;
         if (key == "model_path") cfg.modelPath = value;
         if (key == "extra_models") cfg.extraModels = splitList(value);
+    }
+    // The traffic sign HEF is git-ignored, so an image may be built without it: run the default model
+    // then instead of no inference at all.
+    if (access(cfg.modelPath.c_str(), R_OK) != 0 && cfg.modelPath != kDefaultModel &&
+        access(kDefaultModel, R_OK) == 0) {
+        LOGW("model %s not installed, using %s", cfg.modelPath.c_str(), kDefaultModel);
+        cfg.modelPath = kDefaultModel;
     }
     return cfg;
 }

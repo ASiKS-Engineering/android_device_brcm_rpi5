@@ -41,6 +41,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 #define CONF_PATH "/vendor/etc/hailo/hailo_service.conf"
+#define DEFAULT_MODEL_PATH "/vendor/etc/hailo/models/default.hef"
 #define DEVICE_PATH "/dev/hailo0"
 #define STATUS_PROP "vendor.hailo.status"
 #define RT_STATUS_PROP "vendor.hailo.rt_status"
@@ -154,7 +155,7 @@ static void load_config(struct config* cfg) {
     snprintf(cfg->firmware_dir, sizeof(cfg->firmware_dir), "%s", "/vendor/firmware/hailo");
     snprintf(cfg->firmware_files, sizeof(cfg->firmware_files), "%s",
              "hailo8_fw.bin,hailo8_board_cfg.bin,hailo8_fw_cfg.bin");
-    snprintf(cfg->model_path, sizeof(cfg->model_path), "%s", "/vendor/etc/hailo/models/default.hef");
+    snprintf(cfg->model_path, sizeof(cfg->model_path), "%s", DEFAULT_MODEL_PATH);
     snprintf(cfg->runtime_library, sizeof(cfg->runtime_library), "%s", "/vendor/lib64/libhailort.so");
 
     FILE* f = fopen(CONF_PATH, "re");
@@ -362,6 +363,13 @@ int main(void) {
 
     struct config cfg;
     load_config(&cfg);
+    // Same fallback as hailo_detector: an image built without the configured (git-ignored) model uses
+    // the default model.
+    if (access(cfg.model_path, R_OK) != 0 && strcmp(cfg.model_path, DEFAULT_MODEL_PATH) != 0 &&
+        access(DEFAULT_MODEL_PATH, R_OK) == 0) {
+        LOGW("model not installed: %s, using %s", cfg.model_path, DEFAULT_MODEL_PATH);
+        snprintf(cfg.model_path, sizeof(cfg.model_path), "%s", DEFAULT_MODEL_PATH);
+    }
     LOGI("config: firmware_dir=%s model_path=%s", cfg.firmware_dir, cfg.model_path);
 
     if (access(cfg.model_path, R_OK) != 0) {
