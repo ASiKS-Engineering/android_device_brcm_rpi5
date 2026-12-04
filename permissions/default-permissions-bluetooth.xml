@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- device/brcm/rpi5/permissions/default-permissions-bluetooth.xml -->
+<default-permissions>
+    <package name="com.android.bluetooth">
+        <!-- HFP hands-free: the stack captures the car microphone for calls
+             (packages/modules/Bluetooth, btm_sco_hf_audio.cc) -->
+        <permission name="android.permission.RECORD_AUDIO" fixed="true" granted="true"/>
+    </package>
+</default-permissions>

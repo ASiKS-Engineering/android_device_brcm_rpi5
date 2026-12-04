@@ -51,7 +51,12 @@ PRODUCT_VENDOR_PROPERTIES += \
     bluetooth.profile.opp.enabled=false \
     bluetooth.profile.pbap.server.enabled=false \
     bluetooth.profile.sap.server.enabled=false \
-    bluetooth.profile.vcp.controller.enabled=false
+    bluetooth.profile.vcp.controller.enabled=false \
+    bluetooth.hfp.hf.software_datapath.enabled=true
+
+# HFP hands-free: the Bluetooth stack records the microphone itself (SCO over HCI)
+PRODUCT_COPY_FILES += \
+    $(DEVICE_PATH)/permissions/default-permissions-bluetooth.xml:$(TARGET_COPY_OUT_PRODUCT)/etc/default-permissions/default-permissions-bluetooth.xml
 
 # Broadcast radio
 PRODUCT_PACKAGES += \
