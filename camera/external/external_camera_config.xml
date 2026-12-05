@@ -54,9 +54,12 @@
             fps (as minimum frame duration) up to the fpsBound value. -->
         <FpsList>
             <!-- width/height must be increasing, fpsBound must be decreasing-->
+            <!-- GMSL/CSI YUV cameras (rp1-cfe) deliver up to 1920x1536@30, converted with libyuv -->
             <Limit width="640" height="480" fpsBound="30.0"/>
-            <Limit width="1280" height="720" fpsBound="15.0"/>
-            <Limit width="1920" height="1080" fpsBound="10.0"/>
+            <Limit width="1280" height="720" fpsBound="30.0"/>
+            <Limit width="1920" height="1080" fpsBound="30.0"/>
+            <Limit width="1920" height="1536" fpsBound="30.0"/>
+            <Limit width="3840" height="2160" fpsBound="15.0"/>
             <!-- image size larger than the last entry will not be supported-->
         </FpsList>
     </Device>

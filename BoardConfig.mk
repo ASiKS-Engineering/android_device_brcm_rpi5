@@ -67,6 +67,16 @@ ifneq ($(wildcard $(DEVICE_PATH)-kernel/modules/hailo_pci.ko),)
 BOARD_VENDOR_KERNEL_MODULES += $(DEVICE_PATH)-kernel/modules/hailo_pci.ko
 endif
 
+# GMSL camera: MAX9296A deserializer + MAX9295A/MAX96717 serializer (Maxim serdes framework);
+# loaded by init.rpi5.rc.
+ifneq ($(wildcard $(DEVICE_PATH)-kernel/modules/max9296a.ko),)
+BOARD_VENDOR_KERNEL_MODULES += \
+    $(DEVICE_PATH)-kernel/modules/i2c-atr.ko \
+    $(DEVICE_PATH)-kernel/modules/max-serdes.ko \
+    $(DEVICE_PATH)-kernel/modules/max96717-gmsl.ko \
+    $(DEVICE_PATH)-kernel/modules/max9296a.ko
+endif
+
 # Treble
 TARGET_COPY_OUT_VENDOR := vendor
 
