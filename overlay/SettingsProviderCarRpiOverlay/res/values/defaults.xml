@@ -21,8 +21,8 @@
     <!-- Default for Settings.Global.DEVICE_NAME $1=MODEL -->
     <string name="def_device_name_simple">Raspberry Pi 5</string>
 
-    <!-- Disable location by default -->
-    <integer name="def_location_mode">0</integer>
+    <!-- Enable location by default (GNSS, navigation) -->
+    <integer name="def_location_mode">3</integer>
 
     <!-- No setup wizard -->
     <bool name="def_device_provisioned">true</bool>
