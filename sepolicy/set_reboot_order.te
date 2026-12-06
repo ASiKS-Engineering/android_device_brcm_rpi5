@@ -1,0 +1,6 @@
+# One-time bootloader BOOT_ORDER via the VideoCore mailbox (bootctl/set_reboot_order.c)
+type set_reboot_order, domain;
+init_daemon_domain(set_reboot_order)
+
+allow set_reboot_order vcio_device:chr_file rw_file_perms;
+get_prop(set_reboot_order, powerctl_prop)

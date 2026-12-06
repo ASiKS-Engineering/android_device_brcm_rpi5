@@ -15,7 +15,7 @@
 # Graphics
 /dev/dri(/.*)?  u:object_r:gpu_device:s0
 
-# Boot order (one-shot tryboot via VideoCore mailbox)
+# Boot order (one-time BOOT_ORDER via VideoCore mailbox)
 /dev/vcio                    u:object_r:vcio_device:s0
 /vendor/bin/set_reboot_order u:object_r:set_reboot_order_exec:s0
 

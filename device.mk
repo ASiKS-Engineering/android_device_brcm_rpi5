@@ -122,7 +122,7 @@ PRODUCT_PACKAGES += \
     privapp-permissions-com.asiks.hailovision.xml \
     default-permissions-com.asiks.hailovision.xml
 
-# One-shot boot order (Reboot to recovery: SD -> NVMe)
+# One-time boot order per reboot (recovery: SD first, otherwise NVMe first)
 PRODUCT_PACKAGES += \
     set_reboot_order
 

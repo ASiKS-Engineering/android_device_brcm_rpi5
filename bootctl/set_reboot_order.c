@@ -1,29 +1,30 @@
 /*
- * set_reboot_order - arm a one-shot alternative boot order for the next reboot.
+ * set_reboot_order - arm a one-time bootloader BOOT_ORDER for the next reboot.
  *
- * Usage: set_reboot_order sd_nvme | default
+ * Usage: set_reboot_order auto | recovery | system | get
  *
- * The Raspberry Pi 5 bootloader has no mailbox tag that carries a BOOT_ORDER value. The order
- * is selected by the bootloader EEPROM config, which supports a [tryboot] section that is only
- * active when the one-shot "tryboot" reboot flag is set:
+ *   recovery  0xf461  SD card -> NVMe -> USB -> restart (TWRP on the SD card)
+ *   system    0xf416  NVMe -> USB -> SD card -> restart (Android on NVMe)
+ *   auto      recovery if sys.powerctl is "reboot,recovery" or "reboot,rpi_recovery",
+ *             otherwise system
+ *   get       print the currently armed one-time order (0x0 = none)
  *
- *     [all]
- *     BOOT_ORDER=0xf16      # default: NVMe -> SD
- *     [tryboot]
- *     BOOT_ORDER=0xf61      # one-shot: SD -> NVMe
+ * (BOOT_ORDER digits are read right to left: 1 = SD, 4 = USB, 6 = NVMe, f = restart.)
  *
- * (BOOT_ORDER digits are read right to left: 1 = SD, 6 = NVMe, f = restart loop.)
- *
- * This tool only sets or clears that tryboot flag through the VideoCore mailbox
- * (RPI_FIRMWARE_SET_REBOOT_FLAGS). The firmware clears the flag by itself on the next reboot.
+ * The order is set through the VideoCore mailbox tag SET_REBOOT_ORDER (same as
+ * "vcmailbox 0x0003808b 4 4 <order>"). It overrides the EEPROM BOOT_ORDER for the next boot
+ * only; the bootloader clears it afterwards. TWRP uses the same tag (rpi_reboot_order), so both
+ * sides behave identically and no [tryboot] section in the EEPROM config is needed.
  */
 
 #include <android/log.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #define LOG_TAG "set_reboot_order"
@@ -32,20 +33,23 @@
 #define VCIO_IOC_MAGIC 100
 #define IOCTL_MBOX_PROPERTY _IOWR(VCIO_IOC_MAGIC, 0, char *)
 
-#define RPI_FIRMWARE_SET_REBOOT_FLAGS 0x00038064u
-#define RPI_REBOOT_FLAG_TRYBOOT 0x1u
+#define TAG_GET_REBOOT_ORDER 0x0003008bu
+#define TAG_SET_REBOOT_ORDER 0x0003808bu
 #define MBOX_REQUEST_SUCCESS 0x80000000u
 
-static int set_reboot_flags(uint32_t flags)
+#define ORDER_RECOVERY 0xf461u
+#define ORDER_SYSTEM 0xf416u
+
+static int mailbox(uint32_t tag, uint32_t *value, int set)
 {
     uint32_t msg[7] = {
-        sizeof(msg),                    /* total buffer size in bytes */
-        0,                              /* process request */
-        RPI_FIRMWARE_SET_REBOOT_FLAGS,  /* tag */
-        4,                              /* value buffer size */
-        4,                              /* request size */
-        flags,                          /* value */
-        0,                              /* end tag */
+        sizeof(msg),            /* total buffer size in bytes */
+        0,                      /* process request */
+        tag,
+        4,                      /* value buffer size */
+        set ? 4u : 0u,          /* request size */
+        set ? *value : 0u,      /* value */
+        0,                      /* end tag */
     };
 
     int fd = open(VCIO_DEVICE, O_RDWR | O_CLOEXEC);
@@ -69,29 +73,47 @@ static int set_reboot_flags(uint32_t flags)
         return -1;
     }
 
+    if (!set)
+        *value = msg[5];
     return 0;
+}
+
+static int is_recovery_reboot(void)
+{
+    char value[PROP_VALUE_MAX] = "";
+    __system_property_get("sys.powerctl", value);
+    return strcmp(value, "reboot,recovery") == 0 || strcmp(value, "reboot,rpi_recovery") == 0;
 }
 
 int main(int argc, char **argv)
 {
     if (argc != 2) {
-        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "usage: %s sd_nvme|default", argv[0]);
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "usage: %s auto|recovery|system|get",
+                            argv[0]);
         return 2;
     }
 
-    uint32_t flags;
-    if (strcmp(argv[1], "sd_nvme") == 0) {
-        flags = RPI_REBOOT_FLAG_TRYBOOT;
-    } else if (strcmp(argv[1], "default") == 0) {
-        flags = 0;
+    uint32_t order;
+    if (strcmp(argv[1], "get") == 0) {
+        if (mailbox(TAG_GET_REBOOT_ORDER, &order, 0) != 0)
+            return 1;
+        printf("0x%x\n", order);
+        return 0;
+    } else if (strcmp(argv[1], "recovery") == 0) {
+        order = ORDER_RECOVERY;
+    } else if (strcmp(argv[1], "system") == 0) {
+        order = ORDER_SYSTEM;
+    } else if (strcmp(argv[1], "auto") == 0) {
+        order = is_recovery_reboot() ? ORDER_RECOVERY : ORDER_SYSTEM;
     } else {
-        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "unknown order '%s'", argv[1]);
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "unknown mode '%s'", argv[1]);
         return 2;
     }
 
-    if (set_reboot_flags(flags) != 0)
+    if (mailbox(TAG_SET_REBOOT_ORDER, &order, 1) != 0)
         return 1;
 
-    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "reboot order '%s' armed", argv[1]);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "one-time boot order 0x%x armed (%s)", order,
+                        argv[1]);
     return 0;
 }

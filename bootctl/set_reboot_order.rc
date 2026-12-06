@@ -1,17 +1,21 @@
-# One-shot boot order SD -> NVMe ("Reboot to recovery").
+# One-time boot order for the next boot (see set_reboot_order.c).
 #
-# PowerManager.reboot("rpi_recovery") makes system_server set sys.powerctl=reboot,rpi_recovery.
-# During the init shutdown sequence the tryboot flag is armed synchronously, before the kernel
-# reboot is issued. The bootloader EEPROM [tryboot] section then selects SD -> NVMe.
-service vendor.set_reboot_order_sd /vendor/bin/set_reboot_order sd_nvme
+# Every reboot or shutdown arms an order during the init shutdown sequence, before the kernel
+# reboot is issued:
+#   sys.powerctl=reboot,recovery / reboot,rpi_recovery -> 0xf461 (SD first: TWRP)
+#   anything else                                       -> 0xf416 (NVMe first: Android)
+# This keeps "reboot system" on NVMe even if the EEPROM BOOT_ORDER starts with the SD card.
+service vendor.set_reboot_order /vendor/bin/set_reboot_order auto
     user root
     group root
     disabled
     oneshot
 
-on shutdown && property:sys.powerctl=reboot,rpi_recovery
-    exec_start vendor.set_reboot_order_sd
+on shutdown
+    exec_start vendor.set_reboot_order
 
-# Standard recovery reboot (adb reboot recovery, PowerManager.reboot("recovery")) goes to TWRP too.
-on shutdown && property:sys.powerctl=reboot,recovery
-    exec_start vendor.set_reboot_order_sd
+# "adb reboot recovery" / PowerManager.reboot("recovery"): init first writes the bootloader
+# message to /misc. There is no misc partition, so init logs "Failed to set bootloader message"
+# and does not reboot at all. Redirect to the rpi_recovery reason, which skips the misc write.
+on property:sys.powerctl=reboot,recovery
+    setprop sys.powerctl reboot,rpi_recovery
