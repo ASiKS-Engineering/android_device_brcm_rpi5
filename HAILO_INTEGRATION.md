@@ -304,12 +304,22 @@ CSI camera (Arducam IMX477, CAM/DISP 1)
   offset by the class count of the models before it (COCO 0..79, then 80..). An extra model that is missing or does not
   load is logged and left out. NPU load and detector time add up per model (yolov11s alone ~60 % at 30 fps), so the
   frame rate drops with a second model of similar size.
-- Speed limit signs (SLI): `SpeedLimitFilter` in HailoVision matches labels by name (`Tempo 50` -> 50; `Ende Tempo 30`,
-  `Ende Tempo 80`, `Ende aller Streckenverbote` -> 0 = end; MTSD names work too). A sign is confirmed when it is seen in 3 of
-  6 frames with score >= 0.6 and a box height >= 3 % of the frame, then broadcast once and repeated every 2 s while visible:
-  `com.asiks.hailovision.action.SPEED_LIMIT`, extras `speed` (int km/h, 0 = end), `score`, `label`, `timestamp`; logcat tag
-  `HailoVision` ("speed limit ..."). Receivers require the sender permission
-  `com.asiks.hailovision.permission.SEND_SPEED_LIMIT` (signature, held by HailoVision only).
+- Speed limit signs (SLI): `SpeedSignTracker` in HailoVision matches labels by name (`Tempo 50` -> 50; `Ende Tempo 30`,
+  `Ende Tempo 80`, `Ende aller Streckenverbote` -> 0 = end; MTSD names work too) and follows every sign through the picture
+  (track). A track counts with >= 3 frames of its winning value (vote over all frames, score sum), mean score >= 0.6 and once a
+  box height >= 3 % of the frame. It is decided when the sign has left the picture (or after 4 s in view, vehicle stopped).
+  Position from the near views (median) with the standard sign diameter: lateral offset from the camera axis and height
+  above the camera (no focal length needed), distance (needs the field of view); mount `overhead` (>= 2.5 m above the
+  camera), else `left`/`right`. Signs ending within 1.2 s form one place; the one with the smallest lateral offset (own
+  lane) is chosen. Within 5 s after a report a place whose sign stands clearly further from the own lane, or the same value
+  at the same offset again (broken track), is not reported (logcat "speed limit not reported ...").
+  Broadcast once per place: `com.asiks.hailovision.action.SPEED_LIMIT`, extras `speed` (int km/h, 0 = end), `score`,
+  `label`, `timestamp`, `mount`, `lateral_m` (+ = right), `height_m`, `distance_m` of the chosen sign, and all signs of the
+  place as arrays `cand_speed`, `cand_score`, `cand_label`, `cand_mount`, `cand_lateral_m`, `cand_height_m`,
+  `cand_distance_m` (index 0 = chosen); logcat tag `HailoVision` ("speed limit ..."). Geometry defaults (until the camera
+  is calibrated): vanishing point (0.5, 0.45), sign 0.75 m, field of view 55°, overridable with
+  `debug.hailovision.sli.vp_x|vp_y|sign_m|hfov_deg|overhead_m` (read when the camera opens). Receivers require the
+  sender permission `com.asiks.hailovision.permission.SEND_SPEED_LIMIT` (signature, held by HailoVision only).
 - CamperNavigator shows the camera value instead of the map value (`max_speed`) and marks it with a camera icon. It stays valid
   until an end sign or another limit sign, a street change, a change of the map limit (both ignored for 150 m after the sign) or
   2 km without a repeat. Simulate a sign without a model (root bypasses the sender permission):

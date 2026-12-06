@@ -25,6 +25,7 @@ import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SharedMemory;
+import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.system.ErrnoException;
 import android.util.Log;
@@ -53,9 +54,15 @@ public class HailoVisionService extends Service {
     static final String TAG = "HailoVision";
     public static final String ACTION_DETECTIONS = "com.asiks.hailovision.action.DETECTIONS";
     /**
-     * A confirmed speed limit sign (see {@link SpeedLimitFilter}). Extras: "speed" (int, km/h, 0 = end of
-     * limit), "score" (float), "label" (String), "timestamp" (long, ms). Only senders holding
-     * {@link #PERMISSION_SEND_SPEED_LIMIT} reach receivers that require it, so other apps cannot fake signs.
+     * A confirmed speed limit sign (see {@link SpeedSignTracker}), sent once per sign place after the signs left
+     * the picture. Extras of the sign chosen for the own lane: "speed" (int, km/h, 0 = end of limit), "score"
+     * (float), "label" (String), "timestamp" (long, ms), "mount" (String: overhead, left, right), "lateral_m"
+     * (float, offset from the camera axis, positive = right), "height_m" (float, above the camera), "distance_m"
+     * (float, at the nearest view; needs the field of view, rough). All signs of the place, nearest to the own
+     * lane first (index 0 = the chosen one): "cand_speed" (int[]), "cand_score" (float[]), "cand_label",
+     * "cand_mount" (String[]), "cand_lateral_m", "cand_height_m", "cand_distance_m" (float[]). Only senders
+     * holding {@link #PERMISSION_SEND_SPEED_LIMIT} reach receivers that require it, so other apps cannot fake
+     * signs.
      */
     public static final String ACTION_SPEED_LIMIT = "com.asiks.hailovision.action.SPEED_LIMIT";
     public static final String PERMISSION_SEND_SPEED_LIMIT = "com.asiks.hailovision.permission.SEND_SPEED_LIMIT";
@@ -148,7 +155,7 @@ public class HailoVisionService extends Service {
     private final YuvConverter mConverter = new YuvConverter();
     private int[] mArgb;
     private int mStatsCameraFrames;
-    private final SpeedLimitFilter mSpeedLimitFilter = new SpeedLimitFilter();
+    private final SpeedSignTracker mSpeedSigns = new SpeedSignTracker();
     private double mStatsConvertMs;
     private double mStatsDetectMs;
     private double mStatsBitmapMs;
@@ -535,6 +542,8 @@ public class HailoVisionService extends Service {
             Log.i(TAG, "using camera " + cameraId + " at " + size);
             mMinFrameIntervalMs = SystemProperties.getLong("debug.hailovision.interval_ms", MIN_FRAME_INTERVAL_MS);
             mAnalysisSize = size;
+            mSpeedSigns.setGeometry(signGeometry(size));
+            Log.i(TAG, "speed sign geometry: " + mSpeedSigns.geometry());
             mReader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
             mReader.setOnImageAvailableListener(this::onImage, mHandler);
             setUpPreview(manager.getCameraCharacteristics(cameraId)
@@ -1070,15 +1079,80 @@ public class HailoVisionService extends Service {
         sendBroadcast(intent);
 
         final long now = System.currentTimeMillis();
-        final SpeedLimitFilter.Result sign = mSpeedLimitFilter.onFrame(detections, now);
-        if (sign != null) {
-            Log.i(TAG, String.format("speed limit %d (%s, %.2f)", sign.speed, sign.label, sign.score));
-            Intent sli = new Intent(ACTION_SPEED_LIMIT);
-            sli.putExtra("timestamp", now);
-            sli.putExtra("speed", sign.speed);
-            sli.putExtra("score", sign.score);
-            sli.putExtra("label", sign.label);
-            sendBroadcast(sli);
+        // monotonic clock for the tracker's time windows; the wall clock may jump when it gets synchronized
+        final SpeedSignTracker.Result signs = mSpeedSigns.onFrame(detections, SystemClock.elapsedRealtime());
+        if (signs != null) sendSpeedLimit(signs, now);
+        final SpeedSignTracker.Result held = mSpeedSigns.takeSuppressed();
+        if (held != null) {
+            Log.i(TAG, "speed limit not reported (far side or rest of the last place): " + held.candidates);
+        }
+    }
+
+    private void sendSpeedLimit(SpeedSignTracker.Result signs, long now) {
+        final SpeedSignTracker.Candidate c = signs.chosen;
+        Log.i(TAG, "speed limit " + c + (signs.candidates.size() > 1 ? ", also " + signs.candidates.subList(
+                1, signs.candidates.size()) : ""));
+        final int n = signs.candidates.size();
+        final int[] speeds = new int[n];
+        final float[] scores = new float[n];
+        final String[] labels = new String[n];
+        final String[] mounts = new String[n];
+        final float[] lateral = new float[n];
+        final float[] height = new float[n];
+        final float[] distance = new float[n];
+        for (int i = 0; i < n; i++) {
+            final SpeedSignTracker.Candidate s = signs.candidates.get(i);
+            speeds[i] = s.speed;
+            scores[i] = s.score;
+            labels[i] = s.label;
+            mounts[i] = s.mount;
+            lateral[i] = s.lateralM;
+            height[i] = s.heightM;
+            distance[i] = s.distanceM;
+        }
+        Intent sli = new Intent(ACTION_SPEED_LIMIT);
+        sli.putExtra("timestamp", now);
+        sli.putExtra("speed", c.speed);
+        sli.putExtra("score", c.score);
+        sli.putExtra("label", c.label);
+        sli.putExtra("mount", c.mount);
+        sli.putExtra("lateral_m", c.lateralM);
+        sli.putExtra("height_m", c.heightM);
+        sli.putExtra("distance_m", c.distanceM);
+        sli.putExtra("cand_speed", speeds);
+        sli.putExtra("cand_score", scores);
+        sli.putExtra("cand_label", labels);
+        sli.putExtra("cand_mount", mounts);
+        sli.putExtra("cand_lateral_m", lateral);
+        sli.putExtra("cand_height_m", height);
+        sli.putExtra("cand_distance_m", distance);
+        sendBroadcast(sli);
+    }
+
+    /**
+     * Camera geometry for the sign positions. Until the camera is calibrated the defaults assume a camera
+     * looking straight ahead; test overrides: debug.hailovision.sli.vp_x / vp_y (vanishing point, 0..1),
+     * sign_m (sign diameter), hfov_deg (horizontal field of view), overhead_m (min. height of gantry signs).
+     */
+    private static SpeedSignTracker.Geometry signGeometry(Size size) {
+        final SpeedSignTracker.Geometry d =
+                SpeedSignTracker.Geometry.defaults((float) size.getWidth() / size.getHeight());
+        return new SpeedSignTracker.Geometry(d.aspect,
+                floatProp("debug.hailovision.sli.vp_x", d.vpX),
+                floatProp("debug.hailovision.sli.vp_y", d.vpY),
+                floatProp("debug.hailovision.sli.sign_m", d.signM),
+                floatProp("debug.hailovision.sli.hfov_deg", d.hfovDeg),
+                floatProp("debug.hailovision.sli.overhead_m", d.overheadM));
+    }
+
+    private static float floatProp(String key, float def) {
+        final String v = SystemProperties.get(key, "");
+        if (v.isEmpty()) return def;
+        try {
+            return Float.parseFloat(v);
+        } catch (NumberFormatException e) {
+            Log.w(TAG, "ignoring " + key + "=" + v);
+            return def;
         }
     }
 
