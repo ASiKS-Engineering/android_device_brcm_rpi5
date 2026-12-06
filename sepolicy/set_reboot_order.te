@@ -3,4 +3,5 @@ type set_reboot_order, domain;
 init_daemon_domain(set_reboot_order)
 
 allow set_reboot_order vcio_device:chr_file rw_file_perms;
-get_prop(set_reboot_order, powerctl_prop)
+# sys.shutdown.requested (reboot reason written by system_server)
+get_prop(set_reboot_order, exported_system_prop)

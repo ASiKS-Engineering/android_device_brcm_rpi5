@@ -1,21 +1,33 @@
 # One-time boot order for the next boot (see set_reboot_order.c).
 #
-# Every reboot or shutdown arms an order during the init shutdown sequence, before the kernel
-# reboot is issued:
-#   sys.powerctl=reboot,recovery / reboot,rpi_recovery -> 0xf461 (SD first: TWRP)
-#   anything else                                       -> 0xf416 (NVMe first: Android)
+#   recovery reboot -> 0xf461 (SD first: TWRP)
+#   anything else   -> 0xf416 (NVMe first: Android)
 # This keeps "reboot system" on NVMe even if the EEPROM BOOT_ORDER starts with the SD card.
+#
+# Note: init never stores sys.powerctl and clears its action queue when the shutdown starts, so
+# "on shutdown && property:sys.powerctl=..." never matches and plain property triggers on a
+# successful sys.powerctl are dropped.
 service vendor.set_reboot_order /vendor/bin/set_reboot_order auto
     user root
     group root
     disabled
     oneshot
 
+service vendor.set_reboot_order_recovery /vendor/bin/set_reboot_order recovery
+    user root
+    group root
+    disabled
+    oneshot
+
+# Every reboot/shutdown: PowerManager.reboot("rpi_recovery") (Car Settings) is detected through
+# sys.shutdown.requested; an order armed before (adb path below) is kept; otherwise 0xf416.
 on shutdown
     exec_start vendor.set_reboot_order
 
-# "adb reboot recovery" / PowerManager.reboot("recovery"): init first writes the bootloader
-# message to /misc. There is no misc partition, so init logs "Failed to set bootloader message"
-# and does not reboot at all. Redirect to the rpi_recovery reason, which skips the misc write.
+# "adb reboot recovery" / reboot,recovery: init first writes the bootloader message to /misc.
+# There is no misc partition, so init logs "Failed to set bootloader message" and does not
+# reboot (and keeps its action queue). Arm the SD order here and reboot with the rpi_recovery
+# reason, which skips the misc write.
 on property:sys.powerctl=reboot,recovery
+    exec_start vendor.set_reboot_order_recovery
     setprop sys.powerctl reboot,rpi_recovery

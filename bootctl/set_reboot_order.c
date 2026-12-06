@@ -5,8 +5,8 @@
  *
  *   recovery  0xf461  SD card -> NVMe -> USB -> restart (TWRP on the SD card)
  *   system    0xf416  NVMe -> USB -> SD card -> restart (Android on NVMe)
- *   auto      recovery if sys.powerctl is "reboot,recovery" or "reboot,rpi_recovery",
- *             otherwise system
+ *   auto      recovery if sys.shutdown.requested is "1recovery" or "1rpi_recovery";
+ *             otherwise keep an order that is already armed, else system
  *   get       print the currently armed one-time order (0x0 = none)
  *
  * (BOOT_ORDER digits are read right to left: 1 = SD, 4 = USB, 6 = NVMe, f = restart.)
@@ -78,11 +78,16 @@ static int mailbox(uint32_t tag, uint32_t *value, int set)
     return 0;
 }
 
+/*
+ * sys.powerctl cannot be used here: init never stores it, it only passes the value to its
+ * triggers. system_server (ShutdownThread) writes "1<reason>" to sys.shutdown.requested before
+ * it sets sys.powerctl, so that is where the reason of a PowerManager.reboot() is visible.
+ */
 static int is_recovery_reboot(void)
 {
     char value[PROP_VALUE_MAX] = "";
-    __system_property_get("sys.powerctl", value);
-    return strcmp(value, "reboot,recovery") == 0 || strcmp(value, "reboot,rpi_recovery") == 0;
+    __system_property_get("sys.shutdown.requested", value);
+    return strcmp(value, "1recovery") == 0 || strcmp(value, "1rpi_recovery") == 0;
 }
 
 int main(int argc, char **argv)
@@ -104,7 +109,18 @@ int main(int argc, char **argv)
     } else if (strcmp(argv[1], "system") == 0) {
         order = ORDER_SYSTEM;
     } else if (strcmp(argv[1], "auto") == 0) {
-        order = is_recovery_reboot() ? ORDER_RECOVERY : ORDER_SYSTEM;
+        if (is_recovery_reboot()) {
+            order = ORDER_RECOVERY;
+        } else {
+            uint32_t armed = 0;
+            if (mailbox(TAG_GET_REBOOT_ORDER, &armed, 0) == 0 && armed != 0) {
+                /* Already armed for this reboot, e.g. by the adb reboot recovery redirect. */
+                __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                                    "one-time boot order 0x%x already armed, kept", armed);
+                return 0;
+            }
+            order = ORDER_SYSTEM;
+        }
     } else {
         __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "unknown mode '%s'", argv[1]);
         return 2;
