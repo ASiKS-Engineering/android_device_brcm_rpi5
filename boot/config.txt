@@ -4,9 +4,12 @@ kernel=Image
 # Ramdisk
 initramfs ramdisk.img followkernel
 
-# Camera (Arducam IMX477 on CAM/DISP 1; auto-detect finds nothing, so the overlay is set explicitly)
+# Camera: Arducam IMX477 on CAM/DISP 0 (front camera: Hailo, AR navigation),
+# Waveshare MAX9296A GMSL deserializer on CAM/DISP 1 (rear camera).
+# Auto-detect finds nothing, so the overlays are set explicitly.
 camera_auto_detect=0
-dtoverlay=imx477,cam1
+dtoverlay=imx477,cam0
+dtoverlay=gmsl-max9296a,ser-max96717
 
 # Display
 disable_overscan=1
