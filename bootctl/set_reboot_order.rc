@@ -31,3 +31,14 @@ on shutdown
 on property:sys.powerctl=reboot,recovery
     exec_start vendor.set_reboot_order_recovery
     setprop sys.powerctl reboot,rpi_recovery
+
+# Boot status for Settings (Raspberry Pi status page): boot source, EEPROM BOOT_ORDER and
+# bootloader version as vendor.rpi.boot.* properties. Read-only, nothing is written to the EEPROM.
+service vendor.rpi_boot_status /vendor/bin/set_reboot_order status
+    user root
+    group root
+    disabled
+    oneshot
+
+on boot
+    start vendor.rpi_boot_status

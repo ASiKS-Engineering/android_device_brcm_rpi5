@@ -15,7 +15,7 @@ The existing Power menu is unchanged. Automatic boot-failure fallback is not imp
 ## Boot order (NVMe / TWRP on the SD card)
 
 Android boots from NVMe, TWRP recovery from the SD card. Recommended bootloader EEPROM
-setting (`rpi-eeprom-config --edit`): `BOOT_ORDER=0xf416` (NVMe -> USB -> SD), so a cold
+setting (`rpi-eeprom-config --edit`): `BOOT_ORDER=0xf416` (NVMe -> SD -> USB), so a cold
 start always comes up in Android.
 
 On every reboot or shutdown, `bootctl/set_reboot_order` arms a one-time BOOT_ORDER through
@@ -32,3 +32,8 @@ There is no misc partition, so init cannot write the bootloader message for
 `reboot,recovery` and would not reboot; `set_reboot_order.rc` redirects that to the
 `rpi_recovery` reason. Check the source of the current boot with
 `od -An -tx1 /proc/device-tree/chosen/bootloader/boot-mode` (6 = NVMe, 1 = SD).
+
+At boot, `set_reboot_order status` publishes read-only boot information, shown on the
+Raspberry Pi status page of Car Settings: `vendor.rpi.boot.device` (boot source of this boot),
+`vendor.rpi.boot.eeprom_order` (EEPROM `BOOT_ORDER`, read with the mailbox gencmd
+`bootloader_config`) and `vendor.rpi.boot.bootloader` (bootloader date and version).

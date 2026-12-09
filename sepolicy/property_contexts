@@ -31,3 +31,6 @@ vendor.hwc.drm.force_mode  u:object_r:vendor_hwc_config_prop:s0
 # Lights
 vendor.hwc.drm.min_display_brightness                    u:object_r:vendor_hwc_config_prop:s0
 vendor.hwc.drm.scale_brightness_range_to_min_brightness  u:object_r:vendor_hwc_config_prop:s0
+
+# Boot status (bootctl/set_reboot_order status)
+vendor.rpi.boot.  u:object_r:vendor_rpi_boot_prop:s0

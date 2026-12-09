@@ -5,3 +5,8 @@ init_daemon_domain(set_reboot_order)
 allow set_reboot_order vcio_device:chr_file rw_file_perms;
 # sys.shutdown.requested (reboot reason written by system_server)
 get_prop(set_reboot_order, exported_system_prop)
+
+# status mode: boot source from the device tree, publish vendor.rpi.boot.*
+allow set_reboot_order sysfs_rpi_bootloader:dir r_dir_perms;
+allow set_reboot_order sysfs_rpi_bootloader:file r_file_perms;
+set_prop(set_reboot_order, vendor_rpi_boot_prop)

@@ -2,3 +2,6 @@ gpu_access(system_app)
 
 allow system_app sysfs_rpi_status:dir r_dir_perms;
 allow system_app sysfs_rpi_status:file r_file_perms;
+
+# Raspberry Pi status page: boot source, EEPROM BOOT_ORDER, bootloader version
+get_prop(system_app, vendor_rpi_boot_prop)

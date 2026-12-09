@@ -5,3 +5,5 @@ vendor_internal_prop(vendor_ffmpeg_config_prop)
 vendor_internal_prop(vendor_hailo_config_prop)
 vendor_internal_prop(vendor_hdmi_config_prop)
 vendor_internal_prop(vendor_hwc_config_prop)
+# Boot status (vendor.rpi.boot.*), set by set_reboot_order, shown by Car Settings (system_app).
+vendor_public_prop(vendor_rpi_boot_prop)

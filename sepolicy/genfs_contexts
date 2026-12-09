@@ -23,6 +23,9 @@ genfscon sysfs /class/backlight/panel_backlight@1/scale           u:object_r:sys
 # Serial number
 genfscon sysfs /firmware/devicetree/base/serial-number  u:object_r:sysfs_dt_firmware_android:s0
 
+# Bootloader info (boot-mode etc.), read by set_reboot_order status
+genfscon sysfs /firmware/devicetree/base/chosen/bootloader  u:object_r:sysfs_rpi_bootloader:s0
+
 # Raspberry Pi Developer options status
 genfscon sysfs /devices/virtual/thermal/thermal_zone0/type  u:object_r:sysfs_rpi_status:s0
 genfscon sysfs /devices/virtual/thermal/thermal_zone0/temp  u:object_r:sysfs_rpi_status:s0
