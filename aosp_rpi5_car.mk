@@ -15,6 +15,13 @@ PRODUCT_AAPT_PREF_CONFIG := hdpi
 PRODUCT_CHARACTERISTICS := automotive,nosdcard
 
 $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base.mk)
+
+# Keep the classic CarLauncher/CarTaskView windowing. Since android-17.0.0_r2 car_product.mk and
+# car_system_ext.mk enable the DEWD landscape config (ScalableUI, StubHome, *DewdRRO, feature
+# splitscreen_multitasking), which our customized CarSystemUI and CarLauncher do not support:
+# CarSystemUI and CarLauncher crash in a loop and the screen stays white.
+FORCE_SKIP_DEWD_LANDSCAPE_CONFIG := true
+
 $(call inherit-product, packages/services/Car/car_product/build/car_generic_system.mk)
 $(call inherit-product, packages/services/Car/car_product/build/car_system_ext.mk)
 $(call inherit-product, packages/services/Car/car_product/build/car_product.mk)
