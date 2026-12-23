@@ -23,6 +23,46 @@ abort() {
   exit 1
 }
 
+# Progress bar. TWRP only moves it on "progress"/"set_progress" lines on OUTFD. The shell
+# (mksh) has 32-bit arithmetic, so all progress math is done in (decimal) megabytes.
+# Work units: every image is read once for the check, written once and read once to verify.
+DONE=0
+TOTAL=1
+
+mb() {
+  case ${#1} in
+    [0-6]) echo 0 ;;
+    *) echo "${1%??????}" ;;
+  esac
+}
+
+set_progress() {
+  p=$(( $1 * 1000 / TOTAL ))
+  [ "$p" -gt 1000 ] && p=1000
+  if [ "$p" -ge 1000 ]; then
+    printf 'set_progress 1.000\n' >> /proc/self/fd/"$OUTFD"
+  else
+    printf 'set_progress 0.%03d\n' "$p" >> /proc/self/fd/"$OUTFD"
+  fi
+}
+
+# track <pid> <image MB>: advance the bar from the bytes <pid> has read until it exits,
+# then add the image to DONE. Returns the exit status of <pid>.
+track() {
+  while kill -0 "$1" 2>/dev/null; do
+    r=$(grep '^rchar:' "/proc/$1/io" 2>/dev/null)
+    r=$(mb "${r#rchar: }")
+    [ "$r" -gt "$2" ] 2>/dev/null && r=$2
+    [ -n "$r" ] && set_progress $(( DONE + r ))
+    sleep 1
+  done
+  wait "$1"
+  st=$?
+  DONE=$(( DONE + $2 ))
+  set_progress "$DONE"
+  return $st
+}
+
 mkdir -p "$WORK" && cd "$WORK" || abort "cannot create $WORK"
 rm -f images.txt fingerprint.txt
 
@@ -43,6 +83,15 @@ ui_print "New build: $(cat fingerprint.txt)"
 
 [ -b "$DISK" ] || abort "$DISK not found (NVMe not detected)"
 
+TOTAL=0
+while read -r file part size sha; do
+  case "$file" in ''|'#'*) continue ;; esac
+  TOTAL=$(( TOTAL + 3 * $(mb "$size") ))
+done < images.txt
+[ "$TOTAL" -gt 0 ] || TOTAL=1
+printf 'progress 1.0 0\n' >> /proc/self/fd/"$OUTFD"
+set_progress 0
+
 # Pass 1: check partitions and the integrity of the zip before anything is written.
 while read -r file part size sha; do
   case "$file" in ''|'#'*) continue ;; esac
@@ -51,7 +100,10 @@ while read -r file part size sha; do
   psize=$(( $(cat "/sys/class/block/${dev##*/}/size") * 512 ))
   [ "$psize" -ge "$size" ] || abort "$file ($size bytes) does not fit into $dev ($psize bytes)"
   ui_print "Checking $file ..."
-  got=$($UNZIP -p "$ZIP" "$file" | sha256sum | cut -d' ' -f1)
+  rm -f sum.txt
+  $UNZIP -p "$ZIP" "$file" | sha256sum > sum.txt &
+  track $! "$(mb "$size")"
+  got=$(cut -d' ' -f1 sum.txt)
   [ "$got" = "$sha" ] || abort "$file is corrupt (checksum mismatch)"
 done < images.txt
 
@@ -69,14 +121,20 @@ for want in vendor.img system.img boot.img; do
     [ "$file" = "$want" ] || continue
     dev="${DISK}${part}"
     ui_print "Writing $file to $dev ..."
-    $UNZIP -p "$ZIP" "$file" | dd of="$dev" bs=4M conv=fsync 2>/dev/null
+    $UNZIP -p "$ZIP" "$file" | dd of="$dev" bs=4M conv=fsync 2>/dev/null &
+    track $! "$(mb "$size")"
     sync
-    got=$(head -c "$size" "$dev" | sha256sum | cut -d' ' -f1)
+    ui_print "Verifying $dev ..."
+    rm -f sum.txt
+    head -c "$size" "$dev" | sha256sum > sum.txt &
+    track $! "$(mb "$size")"
+    got=$(cut -d' ' -f1 sum.txt)
     [ "$got" = "$sha" ] || abort "verification of $dev failed - system may not boot, flash again"
   done < images.txt
 done
 
 sync
+set_progress "$TOTAL"
 rm -rf "$WORK"
 ui_print "Update finished. Reboot to system (NVMe)."
 exit 0
