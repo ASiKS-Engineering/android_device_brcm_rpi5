@@ -120,6 +120,10 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     CarSoundSettings
 
+# Offline German TTS engine (navigation voice guidance; prebuilt via fetch_apk.sh)
+PRODUCT_PACKAGES += \
+    AsiksTts
+
 # Telephony
 TARGET_NO_TELEPHONY := true
 
